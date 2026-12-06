@@ -65,6 +65,12 @@ except ImportError:                    # run as a script (container mode): its o
     import progress as _progress  # noqa: E402
     import shellenv as _shellenv  # noqa: E402
     import calltrace as _trace  # noqa: E402
+
+if os.name == "nt":
+    if __package__:
+        from . import winprocess as _winprocess
+    else:
+        import winprocess as _winprocess
 # Re-exported: the stream helpers live with the providers.
 StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamInterrupted
 iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
@@ -732,7 +738,7 @@ class Agent:
         self._pending_summaries: list[str] = []
         self._cancel = threading.Event()     # set by cancel() from another thread; checked at every step
         self._cancel_lock = threading.Lock() # synchronizes cancel() with _proc / _abort registration
-        self._proc: subprocess.Popen | None = None    # the running bash command, so cancel() can kill it
+        self._proc: subprocess.Popen | _winprocess.WindowsBashProcess | None = None
         self._resp: Any = None                         # the open model response, so cancel() can cut it
         self._abort: Callable[[], None] | None = None  # cuts the active network socket even before headers arrive
         self._steer: Any = None                        # while a steerable call runs: sends a message into it
@@ -800,7 +806,7 @@ class Agent:
             proc, resp, abort = self._proc, self._resp, self._abort
         if proc is not None:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                self._stop_bash(proc)
             except (ProcessLookupError, PermissionError):
                 pass
         if abort is not None:
@@ -1486,6 +1492,13 @@ class Agent:
     def out_path(self, k: int) -> Path:
         return self.out_dir / f"t{self.meta['turn']:03d}_c{k}.txt"
 
+    @staticmethod
+    def _stop_bash(proc: subprocess.Popen | _winprocess.WindowsBashProcess) -> None:
+        if os.name == "nt":
+            proc.terminate_tree()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+
     def tool_bash(self, args: dict[str, Any], k: int) -> str:
         gate = self.tools_gate
         while gate is not None and not gate.wait(0.2):   # no command before the snapshot it could be undone to
@@ -1499,7 +1512,8 @@ class Agent:
             return f"bash: timeout_s must be a number of seconds, got {json.dumps(raw_timeout)[:200]}; the command was not run"
         if timeout < 1 or timeout > 86400:
             return f"bash: timeout_s must be between 1 and 86400 seconds, got {timeout}; the command was not run"
-        cwd = self.cfg.get("workdir") or "/app"
+        windows = os.name == "nt"
+        cwd = self.cfg.get("workdir") or (os.getcwd() if windows else "/app")
         Path(cwd).mkdir(parents=True, exist_ok=True)
         outfile = self.out_path(k)
         env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
@@ -1509,41 +1523,49 @@ class Agent:
             if blocked:
                 return f"bash: blocked by hook: {blocked}"
         t1 = now()
-        shell = shutil.which("bash") or shutil.which("sh") or "bash"
+        shell = (_shellenv.resolve_windows_bash(os.environ) if windows else
+                 shutil.which("bash") or shutil.which("sh") or "bash")
         with open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
             argv = [shell, "-lc", cmd]
-            p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
-                                 stdin=subprocess.DEVNULL, start_new_session=True, env=env)
-            with self._cancel_lock:
-                self._proc = p
-                cancelled = self._cancel.is_set()
-            if cancelled:
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
+            p = None
             killed = False
             try:
+                if windows:
+                    p = _winprocess.start_bash(argv, cwd=os.path.abspath(cwd), env=env, output=f)
+                else:
+                    p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
+                                         stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+                with self._cancel_lock:
+                    self._proc = p
+                    cancelled = self._cancel.is_set()
+                if cancelled:
+                    try:
+                        self._stop_bash(p)
+                    except (ProcessLookupError, PermissionError):
+                        pass
                 rc = p.wait(timeout=timeout)
             except KeyboardInterrupt:          # the person interrupted: the command's own session never sees Ctrl-C
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                p.wait()
+                if p is not None:
+                    try:
+                        self._stop_bash(p)
+                    except ProcessLookupError:
+                        pass
+                    p.wait()
                 raise
             except subprocess.TimeoutExpired:
                 killed = True
                 try:
-                    os.killpg(p.pid, signal.SIGKILL)
+                    self._stop_bash(p)
                 except ProcessLookupError:
                     pass
                 rc = p.wait()
             finally:
                 with self._cancel_lock:
                     self._proc = None
+                if windows and p is not None:
+                    p.close()
         self._check_cancel()                   # cancel() killed it: the turn ends, the output is not shown to the model
         dur = now() - t1
         if self.post_bash_hook:
