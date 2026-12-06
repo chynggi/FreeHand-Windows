@@ -6,11 +6,49 @@ for people who ask for that, so the model does not see them in a command's outpu
 from __future__ import annotations
 
 import fnmatch
-from typing import Any
+import os
+from pathlib import Path
+from typing import Any, Mapping
 
 CORE_ENV = {"HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER", "TZ",
             "FREEHAND_HOME", "FREEHAND_SESSION"}
 DEFAULT_ENV_EXCLUDES = ("*KEY*", "*SECRET*", "*TOKEN*")
+
+
+def resolve_windows_bash(env: Mapping[str, str]) -> str:
+    """Resolve the Git for Windows console wrapper, independently of the child environment."""
+    env = {key.upper(): value for key, value in env.items()}
+    override = env.get("FREEHAND_BASH", "").strip()
+    if override:
+        path = Path(override)
+        system = Path(env.get("SYSTEMROOT") or r"C:\Windows")
+        aliases = {system / folder / "bash.exe" for folder in ("System32", "SysWOW64", "Sysnative")}
+        if env.get("LOCALAPPDATA"):
+            aliases.add(Path(env["LOCALAPPDATA"]) / "Microsoft/WindowsApps/bash.exe")
+        if path.is_absolute() and path.name.lower() == "bash.exe" and path.is_file() and path.resolve() not in aliases:
+            return str(path)
+        raise RuntimeError("Set FREEHAND_BASH to the absolute path of a Windows Bash executable (for example, "
+                           r"C:\Program Files\Git\bin\bash.exe).")
+
+    roots = []
+    for entry in env.get("PATH", "").split(os.pathsep):
+        folder = Path(entry.strip().strip('"'))
+        if not folder.is_absolute() or not (folder / "git.exe").is_file():
+            continue
+        if folder.name.lower() in {"cmd", "bin"}:
+            root = folder.parent
+            if folder.name.lower() == "bin" and root.name.lower() in {"mingw64", "mingw32"}:
+                root = root.parent
+            roots.append(root)
+    roots.extend(Path(env[key]) / "Git" for key in ("PROGRAMW6432", "PROGRAMFILES", "PROGRAMFILES(X86)") if env.get(key))
+    if env.get("LOCALAPPDATA"):
+        roots.append(Path(env["LOCALAPPDATA"]) / "Programs/Git")
+    for root in dict.fromkeys(roots):
+        bash = root / "bin/bash.exe"
+        if root.is_absolute() and bash.is_file() and (root / "usr/bin/bash.exe").is_file():
+            return str(bash)
+    raise RuntimeError("Git Bash not found. Install Git for Windows or set FREEHAND_BASH to the absolute path "
+                       "of bash.exe.")
 
 
 def filter_env(env: dict[str, str], env_policy: dict[str, Any] | None = None) -> dict[str, str]:
