@@ -56,7 +56,8 @@ class WindowsTerminal:
             command = ([sys.executable, "__terminal__", shell] if getattr(sys, "frozen", False)
                        else [sys.executable, "-m", "freehand.terminal_child", shell])
             self.process = winprocess.start_terminal(command, cwd=str(cwd.resolve()),
-                                                      env=env, console=console.value)
+                                                      env=shellenv.windows_bash_environment(shell, env),
+                                                      console=console.value)
         except BaseException:
             # Close the output pipe before asking a failed console to drain and close.
             for pipe in fd:

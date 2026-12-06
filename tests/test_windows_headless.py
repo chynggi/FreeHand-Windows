@@ -59,6 +59,51 @@ def test_windows_bash_discovery(tmp_path):
         shellenv.resolve_windows_bash({"PATH": str(system)})
 
 
+def test_windows_msys2_follows_git_bash_and_supplies_its_login_environment(tmp_path):
+    root = tmp_path / "custom MSYS2"
+    msys2 = root / "usr/bin/bash.exe"
+    msys2.parent.mkdir(parents=True)
+    for path in (msys2, msys2.with_name("msys-2.0.dll"), root / "msys2_shell.cmd"):
+        path.touch()
+    unrecognized = tmp_path / "unknown Bash"
+    unrecognized.mkdir()
+    (unrecognized / "bash.exe").touch()
+    git = git_install(tmp_path / "Program Files/Git")
+    env = {"PATH": os.pathsep.join((str(unrecognized), str(msys2.parent))), "ProgramFiles": str(git.parents[2])}
+    assert shellenv.resolve_windows_bash(env) == str(git)
+    assert shellenv.resolve_windows_bash({**env, "FREEHAND_BASH": str(msys2)}) == str(msys2)
+    git.unlink()
+    assert shellenv.resolve_windows_bash(env) == str(msys2)
+    assert shellenv.windows_bash_environment(str(msys2), {"Msystem": "UCRT64", "EXTRA": "preserved"}) == {
+        "EXTRA": "preserved", "MSYSTEM": "MSYS", "CHERE_INVOKING": "1", "MSYS2_PATH_TYPE": "inherit",
+    }
+
+
+def test_windows_msys2_agent_uses_native_paths_and_login_environment(tmp_path, cli_env):
+    if os.environ.get("FREEHAND_TEST_MSYS2") != "1":
+        pytest.skip("the MSYS2 CI leg sets FREEHAND_TEST_MSYS2")
+    work = tmp_path / "작업 폴더 with spaces"
+    work.mkdir()
+    script = "from pathlib import Path; import sys; print(Path(sys.argv[1]).samefile(Path.cwd()))"
+    native = f"{shlex.quote(Path(sys.executable).as_posix())} -c {shlex.quote(script)}"
+    command = f"""printf '%s\\n' "$MSYSTEM"
+{native} "$(pwd)"
+printf '한글' > '작업 결과.txt'
+printf 'stderr marker' >&2
+exit 7"""
+    model = FakeResponses([[call("bash", 1, command=command)], [say("done")]])
+    try:
+        config = {"api_base": model.url, "model": "fake", "auth": "none"}
+        cli_settings(cli_env, **config)
+        result = cli_run(work, cli_env, "-p", "Run the MSYS2 command")
+        assert result.returncode == 0
+        assert (work / "작업 결과.txt").read_text(encoding="utf-8") == "한글"
+        tool = next(item["output"] for item in model.requests[1]["input"] if item.get("type") == "function_call_output")
+        assert "MSYS\nTrue\nstderr marker" in tool.replace("\r\n", "\n") and "[exit 7" in tool
+    finally:
+        model.close()
+
+
 @pytest.fixture
 def bash():
     return shellenv.resolve_windows_bash(os.environ)
@@ -353,7 +398,8 @@ def test_windows_cli_preflight(tmp_path, cli_env, case, expected):
         settings = {"api_base": model.url, "model": "fake", "auth": "none"}
         args = ["-p", "task", "--json"]
         if case == "missing":
-            for key in ("FREEHAND_BASH", "PATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "LOCALAPPDATA"):
+            for key in ("FREEHAND_BASH", "PATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "LOCALAPPDATA",
+                        "SYSTEMDRIVE"):
                 cli_env.pop(key, None)
         elif case == "invalid":
             cli_env["FREEHAND_BASH"] = "bash.exe"

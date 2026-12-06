@@ -238,6 +238,14 @@ jobs:
         env:
           FREEHAND_CHROME: ${{ steps.chrome.outputs.chrome-path }}
         run: uv run --no-sync pytest -q tests/test_web_daily.py::test_integrated_terminal_renders_real_shell_output --require-browser
+      - name: Verify MSYS2 as an alternate Windows Bash
+        env:
+          FREEHAND_BASH: 'C:\msys64\usr\bin\bash.exe'
+          FREEHAND_TEST_MSYS2: '1'
+        run: >-
+          uv run --no-sync pytest -q tests/test_windows_headless.py
+          -k "msys2 or windows_bash_timeout_or_cancel or windows_hook_timeout_and_background_handoff or
+          windows_integrated_terminal_close_reaps_native_children or windows_user_shell_streams_and_can_be_cancelled"
 
   result:
     name: CI result

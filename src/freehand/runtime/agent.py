@@ -1533,7 +1533,8 @@ class Agent:
             killed = False
             try:
                 if windows:
-                    p = _winprocess.start_bash(argv, cwd=os.path.abspath(cwd), env=env, output=f)
+                    win_env = _shellenv.windows_bash_environment(shell, env)
+                    p = _winprocess.start_bash(argv, cwd=os.path.abspath(cwd), env=win_env, output=f)
                 else:
                     p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
                                          stdin=subprocess.DEVNULL, start_new_session=True, env=env)

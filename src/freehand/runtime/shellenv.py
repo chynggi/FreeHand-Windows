@@ -51,8 +51,33 @@ def git_command(*args: str) -> list[str]:
     return [executable, *args]
 
 
+def _is_msys2_bash(path: Path) -> bool:
+    root = path.parent.parent.parent
+    return (path == root / "usr/bin/bash.exe" and (root / "msys2_shell.cmd").is_file()
+            and (path.parent / "msys-2.0.dll").is_file())
+
+
+def _msys2_bash_candidates(env: Mapping[str, str]) -> list[Path]:
+    candidates = []
+    for entry in env.get("PATH", "").split(os.pathsep):
+        folder = Path(entry.strip().strip('"'))
+        if folder.is_absolute():
+            candidates.append(folder / "bash.exe")
+    if env.get("SYSTEMDRIVE"):
+        candidates.append(Path(env["SYSTEMDRIVE"] + r"\msys64\usr\bin\bash.exe"))
+    return list(dict.fromkeys(candidates))
+
+
+def windows_bash_environment(shell: str, env: Mapping[str, str]) -> Mapping[str, str]:
+    """Initialize a standalone MSYS2 login without changing directory or discarding the user's PATH."""
+    if not _is_msys2_bash(Path(shell).resolve()):
+        return env
+    settings = {"MSYSTEM": "MSYS", "CHERE_INVOKING": "1", "MSYS2_PATH_TYPE": "inherit"}
+    return {**{key: value for key, value in env.items() if key.upper() not in settings}, **settings}
+
+
 def resolve_windows_bash(env: Mapping[str, str]) -> str:
-    """Resolve the Git for Windows console wrapper, independently of the child environment."""
+    """Resolve a Windows Bash installation independently of the child's environment."""
     env = {key.upper(): value for key, value in env.items()}
     override = env.get("FREEHAND_BASH", "").strip()
     if override:
@@ -70,8 +95,11 @@ def resolve_windows_bash(env: Mapping[str, str]) -> str:
         bash = root / "bin/bash.exe"
         if bash.is_file() and (root / "usr/bin/bash.exe").is_file():
             return str(bash)
-    raise RuntimeError("Git Bash not found. Install Git for Windows or set FREEHAND_BASH to the absolute path "
-                       "of bash.exe.")
+    for bash in _msys2_bash_candidates(env):
+        if bash.is_file() and _is_msys2_bash(bash.resolve()):
+            return str(bash)
+    raise RuntimeError("Git Bash not found. Install Git for Windows or MSYS2, or set FREEHAND_BASH to the absolute "
+                       "path of bash.exe.")
 
 
 def filter_env(env: dict[str, str], env_policy: dict[str, Any] | None = None) -> dict[str, str]:

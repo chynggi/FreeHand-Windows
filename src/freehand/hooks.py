@@ -87,7 +87,8 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
 
                     shell = shellenv.resolve_windows_bash(os.environ)
                     proc = winprocess.start_bash([shell, "-lc", spec["command"]], cwd=str(workdir.resolve()),
-                                                 env=os.environ, output=stdout, stdin=stdin, stderr=stderr)
+                                                 env=shellenv.windows_bash_environment(shell, os.environ),
+                                                 output=stdout, stdin=stdin, stderr=stderr)
                     try:
                         code = proc.wait(spec["timeout_s"])
                     except BaseException:
