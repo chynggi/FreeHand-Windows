@@ -23,7 +23,6 @@ import os
 import queue
 import re
 import secrets
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,7 +36,7 @@ from typing import Any
 from freehand import __version__, connections, export, mcp, modelicons, session, ui, usercommands, workbench
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
-from freehand.runtime import auth, providers
+from freehand.runtime import auth, providers, shellenv
 from freehand.runtime.agent import plan_signs
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -276,7 +275,9 @@ class Hub:
         with self.lock:
             if sid not in self.controllers:
                 d = session.sessions_dir() / sid
-                if "/" in sid or sid in (".", "..") or not (d / "session.json").is_file():
+                if not sid or any(char in sid for char in ("/", "\\", ":")) or sid in (".", ".."):
+                    raise ApiError(404, "No such session.")
+                if not (d / "session.json").is_file():
                     raise ApiError(404, "No such session.")
                 self.controllers[sid] = Controller(d, Path(session.info(d).get("cwd") or self.cwd))
             return self.controllers[sid]
@@ -625,33 +626,32 @@ class Hub:
     def remove(self, sid: str) -> None:
         """Take a session out of the list. Its directory is moved to trash/ under Freehand's home, not deleted."""
         c = self.controller(sid)
-        c.idle()
-        if c.locked_elsewhere():
-            raise ApiError(409, "This session is working in another process. Stop it before deleting it.")
-        owned = [t for t in list(self.workbench.terminals.values()) if t.owner == sid]
-        if any(t.process.poll() is None for t in owned):
-            raise ApiError(409, "Close this conversation's integrated terminals before deleting it.")
-        for terminal in owned:
-            self.workbench.terminals.pop(terminal.id, None)
+        with c.lock:
+            c.idle()
+            owned = [t for t in list(self.workbench.terminals.values()) if t.owner == sid]
+            if any(t.process.poll() is None for t in owned):
+                raise ApiError(409, "Close this conversation's integrated terminals before deleting it.")
+            try:
+                session.trash(c.dir)
+            except RuntimeError:
+                raise ApiError(409, "This session is working in another process. Stop it before deleting it.") from None
+            except FileNotFoundError:
+                raise ApiError(404, "No such session.") from None
+            for terminal in owned:
+                self.workbench.terminals.pop(terminal.id, None)
+            c.closed = True
         c.emit({"type": "deleted"})                     # a page open on it elsewhere moves on, and says why
-        c.closed = True
         c.suggestions.cancel()
         with self.lock:
             self.controllers.pop(sid, None)
-        trash = auth.home() / "trash"
-        trash.mkdir(parents=True, exist_ok=True)
-        target = trash / sid
-        if target.exists():
-            target = trash / f"{sid}-{int(time.time())}"
-        # Write the timestamp before the session becomes visible to gc.
-        (c.dir / session.TRASHED_AT).touch()
-        shutil.move(str(c.dir), str(target))
 
     def files(self, cwd: Path, q: str) -> list[str]:
         """Paths in *cwd* that match what was typed after an @, best first: git's own list where there is one."""
         try:
             # -z: without it Git quotes and escapes a name with non-ASCII bytes, a quote, a backslash or a tab
-            out = subprocess.run([*session.GIT, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            command = shellenv.git_command(*session.GIT[1:], "ls-files", "-z", "--cached", "--others",
+                                           "--exclude-standard")
+            out = subprocess.run(command,
                                  cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=10)
             names = [n for n in out.stdout.split("\0") if n] if out.returncode == 0 else None
         except (OSError, subprocess.TimeoutExpired):

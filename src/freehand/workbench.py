@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from freehand import __version__, limits, session, workbench_state
-from freehand.runtime import auth, filelock
+from freehand.runtime import auth, filelock, shellenv
 from freehand.terminals import Terminal
 
 
@@ -92,7 +92,11 @@ GIT = [*session.GIT, "-c", "credential.interactive=false"]
 
 
 def git(cwd: Path, *args: str, timeout: int = 20) -> str:
-    return run(cwd, [*GIT, *args], timeout)
+    try:
+        command = shellenv.git_command(*GIT[1:], *args)
+    except FileNotFoundError as exc:
+        raise WorkbenchError(str(exc), 409) from exc
+    return run(cwd, command, timeout)
 
 
 def git_root(cwd: Path) -> Path:

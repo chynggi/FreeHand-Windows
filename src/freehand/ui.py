@@ -1791,11 +1791,19 @@ class Interactive:
                 # in a thread, with a line saying it runs: the screen froze, and Esc could not stop it
                 # (it has no keyboard: an editor or a password prompt waits until Esc)
                 chunks: list[bytes] = []
+                cancelled = threading.Event()
+
+                def started(proc: Any) -> None:
+                    procs.append(proc)
+                    if cancelled.is_set():
+                        inputs.stop_shell(proc)
+
                 done, got = self.wait(f"Running {command.splitlines()[0][:48]}",
-                                      lambda: inputs.run_shell(command, self.cwd, limit, started=procs.append,
+                                      lambda: inputs.run_shell(command, self.cwd, limit, started=started,
                                                                output=chunks),
                                       tail=lambda: inputs.shown_so_far(chunks))
                 if not done:
+                    cancelled.set()
                     if procs:
                         inputs.stop_shell(procs[0])
                     self.renderer.notice(f"stopped: {command.splitlines()[0][:60]}", "warn")
@@ -1811,7 +1819,11 @@ class Interactive:
         if self.busy:
             self.agent.queue_message(shared)
         else:
-            self.agent.add_user_context(shared)
+            try:
+                self.agent.add_user_context(shared)
+            except SessionBusy as exc:
+                self.renderer.notice(str(exc), "warn")
+                return
         later = "at its next step" if self.busy else "with your next message"
         self.renderer.info(Text(f"The model will see this output {later} (!! runs without sharing).", style="dim"))
 

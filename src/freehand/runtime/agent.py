@@ -1640,8 +1640,6 @@ class Agent:
         self.provider = _providers.get(self.cfg.get("provider"))
         self.load_prompt()
         self.meta["src_hash"] = src_hash(RUNTIME_DIR)   # the code running now is what is on disk
-        if resumed:
-            self.repair_tool_pairs()
         return resumed
 
     def run(self) -> int:
@@ -1656,6 +1654,7 @@ class Agent:
                 self.log(f"start: model={self.cfg['model']} effort={self.cfg['reasoning_effort']} "
                          f"api={self.cfg['api_base']}")
             else:
+                self.repair_tool_pairs()
                 self.log(f"resumed at turn {self.meta['turn']} ({len(self.items)} items)")
             status, summary = self.run_turn(interactive=False)
             self.finish(status, summary)
@@ -1663,10 +1662,13 @@ class Agent:
 
     def add_user_context(self, text: str) -> None:
         """Interactive, between turns: something the person shares without asking for a turn (e.g. `!command`)."""
-        self.load_transcript_if_edited(when="between turns")
-        self.items.append(self.provider.user([{"type": "input_text", "text": text}]))
-        self.journal("user", text=text, context_only=True)
-        self.save_transcript()
+        with self._session_lock():
+            self.sync()
+            self.load_transcript_if_edited(when="between turns")
+            self.items.append(self.provider.user([{"type": "input_text", "text": text}]))
+            self.journal("user", text=text, context_only=True)
+            self.save_transcript()
+            self.save_meta()
 
     def submit(self, text: str, images: list[dict[str, Any]] | None = None,
                clear_cancel: bool = True) -> tuple[str, str]:
@@ -1678,6 +1680,7 @@ class Agent:
             self._check_cancel()
             self.sync()
             self.load_transcript_if_edited(when="between turns")    # e.g. edited by the person with /context
+            self.repair_tool_pairs()
             self.flush_notes()
             self.items.append(self.provider.user([{"type": "input_text", "text": text}, *(images or [])]))
             self.journal("user", text=text, images=len(images or []))

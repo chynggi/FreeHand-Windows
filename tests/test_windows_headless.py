@@ -340,7 +340,7 @@ def test_windows_cli_headless(tmp_path, cli_env, mode):
 
 
 @pytest.mark.parametrize(("case", "expected"), [
-    ("missing", "Git Bash not found"), ("invalid", "FREEHAND_BASH"), ("hook", "hooks"), ("mcp", "MCP"),
+    ("missing", "Git Bash not found"), ("invalid", "FREEHAND_BASH"), ("mcp", "MCP"),
     ("resume", "new session"), ("continue", "new session"), ("fork", "new session"),
     ("bare", "freehand -p"), ("web", "freehand -p"),
 ])
@@ -354,8 +354,6 @@ def test_windows_cli_preflight(tmp_path, cli_env, case, expected):
                 cli_env.pop(key, None)
         elif case == "invalid":
             cli_env["FREEHAND_BASH"] = "bash.exe"
-        elif case == "hook":
-            settings["hooks"] = {"pre_bash": ["exit 1"]}
         elif case == "mcp":
             settings["mcp_servers"] = {"example": {"command": "fake"}}
         elif case in {"resume", "continue", "fork"}:
@@ -416,6 +414,25 @@ def test_windows_git_inspection_uses_installed_git_and_decodes_unicode(tmp_path,
     assert doctor.returncode == 0 and b"git version" in doctor.stdout
 
 
+def test_windows_workspace_git_operations_never_run_local_git(tmp_path, bash, monkeypatch):
+    from freehand import inputs
+    from freehand.snapshots import Snapshots
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("FREEHAND_HOME", str(tmp_path / "freehand-home"))
+    git = Path(bash).parents[1] / "cmd/git.exe"
+    subprocess.run([str(git), "init", "--quiet"], check=True, capture_output=True)
+    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/where.exe", root / "git.exe")
+    (root / ".gitignore").write_text("ignored.txt\ngit.exe\n", encoding="utf-8")
+    (root / "ignored.txt").touch()
+    (root / "한글🔧.txt").write_text("work", encoding="utf-8")
+    files = inputs.FileIndex(root).list()
+    assert "한글🔧.txt" in files and "ignored.txt" not in files
+    assert Snapshots(tmp_path, root).checkpoint("workspace")
+
+
 def test_windows_copilot_diagnostic_keeps_prerequisite(tmp_path, cli_env):
     command = ("from freehand.cli import main; from freehand.runtime import copilot; "
                "copilot.available = lambda: False; raise SystemExit(main())")
@@ -425,21 +442,62 @@ def test_windows_copilot_diagnostic_keeps_prerequisite(tmp_path, cli_env):
         assert b"Install Copilot support with Python 3.11+" in result.stdout + result.stderr
 
 
-def test_windows_hook_added_during_session_blocks_command(tmp_path, cli_env):
+@pytest.mark.parametrize("added_during_turn", [False, True])
+def test_windows_hook_receives_json_and_blocks_command(tmp_path, cli_env, added_during_turn):
+    config = {"hooks": {"pre_bash": ["cat > hook-input; printf '차단 사유' >&2; exit 9"]}}
+
     def add_hook(_request):
-        cli_settings(cli_env, api_base=model.url, auth="none", hooks={"pre_bash": ["echo ran>hook-marker"]})
+        if added_during_turn:
+            cli_settings(cli_env, api_base=model.url, auth="none", **config)
         return [call("bash", 1, command="printf ran > command-marker")]
 
     model = FakeResponses([add_hook, [say("done")]])
     try:
-        cli_settings(cli_env, api_base=model.url, auth="none")
+        cli_settings(cli_env, api_base=model.url, auth="none", **({} if added_during_turn else config))
         result = cli_run(tmp_path, cli_env, "-p", "task")
         assert result.returncode == 0 and len(model.requests) == 2
-        assert "Native Windows cannot run configured hooks" in str(model.requests[1]["input"])
-        assert not (tmp_path / "hook-marker").exists()
+        assert "차단 사유" in str(model.requests[1]["input"])
+        hook = json.loads((tmp_path / "hook-input").read_text(encoding="utf-8"))
+        assert hook["event"] == "pre_bash" and hook["command"] == "printf ran > command-marker"
         assert not (tmp_path / "command-marker").exists()
     finally:
         model.close()
+
+
+def test_windows_hook_timeout_and_background_handoff(tmp_path, cli_env, monkeypatch):
+    from freehand import hooks
+
+    monkeypatch.setenv("FREEHAND_HOME", cli_env["FREEHAND_HOME"])
+    monkeypatch.setenv("FREEHAND_BASH", cli_env["FREEHAND_BASH"])
+    cli_settings(cli_env, hooks={"pre_bash": [{"command": "sleep 30", "timeout_s": 1}]})
+    assert hooks.run_event("pre_bash", {}, tmp_path, blocking=True) == "hook timed out after 1s"
+    cli_settings(cli_env, hooks={"post_bash": ["nohup bash -c 'sleep 0.5; touch hook-finished' &"]})
+    assert hooks.run_event("post_bash", {}, tmp_path) is None
+    await_file(tmp_path / "hook-finished")
+
+
+def test_windows_user_shell_streams_and_can_be_cancelled(tmp_path, bash, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from freehand import inputs
+
+    monkeypatch.setenv("FREEHAND_BASH", bash)
+    command = "printf '실시간'; printf ' stderr' >&2; sleep 30"
+    processes, chunks = [], []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(inputs.run_shell, command, tmp_path, started=processes.append, output=chunks)
+        try:
+            deadline = time.monotonic() + 5
+            while b"stderr" not in b"".join(chunks) and not result.done() and time.monotonic() < deadline:
+                time.sleep(0.025)
+            assert inputs.shown_so_far(chunks) == "실시간 stderr"
+            assert not result.done()
+        finally:
+            if processes and not result.done():
+                inputs.stop_shell(processes[0])
+        code, output = result.result(timeout=5)
+    assert code != 0 and output == "실시간 stderr"
+    assert inputs.run_shell("exit 7", tmp_path) == (7, "")
 
 
 @pytest.mark.parametrize("shell", ["cmd", "powershell", "pwsh", "bash"])

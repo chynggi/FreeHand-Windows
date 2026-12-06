@@ -803,7 +803,7 @@ class Controller:
         finally:
             with self.lock:
                 self.shell_proc = self.shell_cancel = None
-        if box and box[0].returncode is not None and box[0].returncode < 0:
+        if cancel.is_set() or (box and box[0].returncode is not None and box[0].returncode < 0):
             output += "\n[stopped]"
         if share:
             shared = f"I ran this command myself:\n$ {command}\n{output.rstrip()}\n[exit {rc}]"
@@ -811,8 +811,13 @@ class Controller:
                 if self.busy:
                     self.agent.queue_message(shared)
                 else:
-                    self.agent.add_user_context(shared)
-                    self.mine()
+                    try:
+                        self.agent.add_user_context(shared)
+                    except SessionBusy as exc:
+                        output += f"\n[output was not shared: {exc}]"
+                        share = False
+                    else:
+                        self.mine()
         event = {"type": "shell", "command": command, "rc": rc, "output": clip(output.rstrip("\n")), "shared": share}
         self.emit(event)
         return event

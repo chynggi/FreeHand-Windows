@@ -43,6 +43,14 @@ def find_windows_git(env: Mapping[str, str]) -> str | None:
     return None
 
 
+def git_command(*args: str) -> list[str]:
+    """Build argv for Git operations that Freehand runs itself."""
+    executable = find_windows_git(os.environ) if os.name == "nt" else "git"
+    if executable is None:
+        raise FileNotFoundError("Git for Windows is not installed")
+    return [executable, *args]
+
+
 def resolve_windows_bash(env: Mapping[str, str]) -> str:
     """Resolve the Git for Windows console wrapper, independently of the child environment."""
     env = {key.upper(): value for key, value in env.items()}

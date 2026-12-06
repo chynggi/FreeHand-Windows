@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes as ct
 from ctypes import wintypes as wt
+from contextlib import ExitStack
 import os
 import subprocess
 import threading
@@ -72,6 +73,7 @@ def _check(success, detail):
 class WindowsBashProcess:
     def __init__(self, argv: list[str], process: int, job: int) -> None:
         self.argv, self._process, self._job = argv, process, job
+        self.returncode: int | None = None
         self._lock = threading.Lock()
         self._terminating = False
 
@@ -80,7 +82,8 @@ class WindowsBashProcess:
         while True:
             remaining = 0.05 if deadline is None else min(0.05, max(0, deadline - time.monotonic()))
             if _winapi.WaitForSingleObject(self._process, round(remaining * 1000)) == _winapi.WAIT_OBJECT_0:
-                return _winapi.GetExitCodeProcess(self._process)
+                self.returncode = _winapi.GetExitCodeProcess(self._process)
+                return self.returncode
             if deadline is not None and time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(self.argv, timeout)
 
@@ -110,7 +113,8 @@ class WindowsBashProcess:
                 self._job = None
 
 
-def start_bash(argv: list[str], *, cwd: str, env: Mapping[str, str], output: BinaryIO) -> WindowsBashProcess:
+def start_bash(argv: list[str], *, cwd: str, env: Mapping[str, str], output: BinaryIO,
+               stdin: BinaryIO | None = None, stderr: BinaryIO | None = None) -> WindowsBashProcess:
     """Pass only the command's standard handles and place it in the job before any Bash code runs."""
     if any("\0" in value for value in (*argv, cwd)):
         raise ValueError("Git Bash arguments and working directory cannot contain NUL")
@@ -120,9 +124,12 @@ def start_bash(argv: list[str], *, cwd: str, env: Mapping[str, str], output: Bin
     inherited = []
     attributes = None
     try:
-        with open(os.devnull, "rb") as stdin:
+        with ExitStack() as stack:
+            if stdin is None:
+                stdin = stack.enter_context(open(os.devnull, "rb"))
             current = _winapi.GetCurrentProcess()
-            for file in (stdin, output):
+            streams = (stdin, output) if stderr is None else (stdin, output, stderr)
+            for file in streams:
                 inherited.append(_winapi.DuplicateHandle(current, msvcrt.get_osfhandle(file.fileno()), current,
                                                          0, True, _winapi.DUPLICATE_SAME_ACCESS))
             handles = (wt.HANDLE * len(inherited))(*inherited)
@@ -138,8 +145,8 @@ def start_bash(argv: list[str], *, cwd: str, env: Mapping[str, str], output: Bin
             startup = _StartupInfoEx()
             startup.startup.cb = ct.sizeof(startup)
             startup.startup.flags = _STARTF_USESTDHANDLES
-            startup.startup.stdin, startup.startup.stdout = inherited
-            startup.startup.stderr = startup.startup.stdout
+            startup.startup.stdin, startup.startup.stdout = inherited[:2]
+            startup.startup.stderr = inherited[-1]
             startup.attributes = ct.addressof(attributes)
             command = ct.create_unicode_buffer(subprocess.list2cmdline(argv))
             if any("\0" in key or "=" in key or "\0" in value for key, value in env.items()):

@@ -912,11 +912,9 @@ GIT = ("git", "-c", "core.fsmonitor=false")
 
 
 def git_root(cwd: Path) -> Path | None:
-    git = shellenv.find_windows_git(os.environ) if os.name == "nt" else GIT[0]
-    if not git:
-        return None
     try:
-        out = subprocess.run([git, *GIT[1:], "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True,
+        out = subprocess.run(shellenv.git_command(*GIT[1:], "rev-parse", "--show-toplevel"),
+                             cwd=cwd, capture_output=True, text=True,
                              encoding="utf-8" if os.name == "nt" else None, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None

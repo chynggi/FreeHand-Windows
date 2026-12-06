@@ -1144,9 +1144,12 @@ def cmd_gc(args: argparse.Namespace) -> int:
                 if not target.exists() and repo.stat().st_mtime < cutoff:
                     remove(repo, f"snapshots/{repo.name} (missing workdir)")
                     continue
-            if not dry and shutil.which("git") and (repo / "HEAD").exists():
-                subprocess.run(["git", f"--git-dir={repo}", "gc", "--auto", "--quiet"],
-                               capture_output=True, timeout=60)
+            if not dry and (repo / "HEAD").exists():
+                try:
+                    command = shellenv.git_command(f"--git-dir={repo}", "gc", "--auto", "--quiet")
+                    subprocess.run(command, capture_output=True, timeout=60)
+                except FileNotFoundError:
+                    pass
     # 5. Rotated web.log.*
     for old_log in sorted(home.glob("web.log.*")):
         remove(old_log, old_log.name)
@@ -1349,14 +1352,12 @@ def main(argv: list[str] | None = None) -> int:
     except session.SettingsError as exc:             # going on would mean the defaults, and writing over the file
         return _headless_error(str(exc), as_json=windows and args.task is not None and args.json)
     if windows and args.command is None:
-        from freehand import hooks, mcp
+        from freehand import mcp
 
         try:
             shellenv.resolve_windows_bash(os.environ)
         except RuntimeError as exc:
             return _headless_error(str(exc), as_json=args.json)
-        if any(hooks.configured(event) for event in hooks.EVENTS):
-            return _headless_error("Native Windows cannot run a session with configured hooks.", as_json=args.json)
         if mcp.servers(settings):
             return _headless_error("Native Windows cannot run a session with configured MCP servers.",
                                    as_json=args.json)

@@ -14,6 +14,7 @@ from typing import Any, Iterable
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.history import FileHistory
 
+from freehand.runtime import shellenv
 from freehand.runtime.agent import image_part, truncate_middle
 from freehand.session import GIT
 
@@ -89,8 +90,9 @@ class FileIndex:
     def _scan(self) -> list[str]:
         try:
             # NUL delimiters preserve names that Git otherwise quotes, including tabs, quotes and backslashes.
-            out = subprocess.run([*GIT, "ls-files", "-z", "-co", "--exclude-standard"],
-                                 cwd=self.root, capture_output=True, text=True, timeout=5)
+            out = subprocess.run(shellenv.git_command(*GIT[1:], "ls-files", "-z", "-co", "--exclude-standard"),
+                                 cwd=self.root, capture_output=True, text=True,
+                                 encoding="utf-8" if os.name == "nt" else None, timeout=5)
             if out.returncode == 0:
                 return [f for f in out.stdout.split("\0") if f and not GENERATED.search(f)][:MAX_FILES]
         except (OSError, subprocess.SubprocessError):
@@ -255,11 +257,14 @@ def run_shell(command: str, cwd: Path, max_chars: int = 40000,
     """Run the person's own `!command` in their shell environment. Returns (exit code, output, middle-truncated).
     *started* is given the process, so that it can be stopped (the page's Esc); it runs in a group of its own, so
     stopping it stops what it started too. *output* gets the output as it comes, for the screen to show it live."""
+    chunks = output if output is not None else []
+    if os.name == "nt":
+        code = _windows_shell(command, cwd, started, chunks)
+        return code, truncate_middle(b"".join(chunks).decode("utf-8", "replace"), max_chars, None)
     proc = subprocess.Popen(["bash", "-lc", command], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, start_new_session=True)
     if started:
         started(proc)
-    chunks = output if output is not None else []
     try:
         assert proc.stdout is not None
         while True:
@@ -274,6 +279,39 @@ def run_shell(command: str, cwd: Path, max_chars: int = 40000,
     return proc.returncode, truncate_middle(b"".join(chunks).decode("utf-8", "replace"), max_chars, None)
 
 
+def _windows_shell(command: str, cwd: Path, started: Any, chunks: list[bytes]) -> int:
+    import _winapi
+    import msvcrt
+
+    from freehand.runtime import winprocess
+
+    shell = shellenv.resolve_windows_bash(os.environ)
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb") as reader:
+        with os.fdopen(write_fd, "wb") as writer:
+            proc = winprocess.start_bash([shell, "-lc", command], cwd=str(cwd.resolve()), env=os.environ, output=writer)
+        try:
+            if started:
+                started(proc)
+            handle = msvcrt.get_osfhandle(reader.fileno())
+            while True:
+                # A blocking pipe read would prevent the console thread from handling Ctrl+C.
+                try:
+                    available, _ = _winapi.PeekNamedPipe(handle, 0)
+                except BrokenPipeError:
+                    break
+                if available:
+                    chunks.append(reader.read1(min(available, 65536)))
+                else:
+                    time.sleep(0.025)
+            return proc.wait()
+        except BaseException:
+            proc.terminate_tree()
+            raise
+        finally:
+            proc.close()
+
+
 def shown_so_far(chunks: list[bytes], limit: int = 200_000) -> str:
     """The end of what a running command has written, as text, for its live tail: a line a progress bar redraws
     with carriage returns as it now stands."""
@@ -282,6 +320,9 @@ def shown_so_far(chunks: list[bytes], limit: int = 200_000) -> str:
 
 
 def stop_shell(proc: Any) -> None:
+    if os.name == "nt":
+        proc.terminate_tree()
+        return
     import signal
     try:
         os.killpg(proc.pid, signal.SIGTERM)
