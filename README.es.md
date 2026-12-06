@@ -56,8 +56,13 @@ modelo sabe tomarlas bien: con modelos menos potentes, los arneses tradicionales
 ## Instalación
 
 Plataformas compatibles: **macOS y Linux**. La CLI y la interfaz web también funcionan en Linux dentro de WSL2.
-**Windows nativo: próximamente.** La aplicación de escritorio se compila para macOS (Apple Silicon e Intel) y Linux
-(x64); consulta [desktop/README.md](desktop/README.md) para ver los detalles de compilación.
+La aplicación de escritorio se compila para macOS (Apple Silicon e Intel) y Linux (x64).
+En Windows x64, instala [Git for Windows](https://gitforwindows.org/), descarga y ejecuta manualmente el
+[instalador de la versión preliminar][windows-x64-installer] sin firmar y abre **Freehand** desde el menú Inicio.
+Consulta [desktop/README.md](desktop/README.md#install-on-windows-x64) para ver los detalles de instalación.
+
+[windows-x64-installer]:
+  https://github.com/chynggi/FreeHand-Windows/releases/download/windows-x64-0.1.2-preview.1/Freehand.Setup.0.1.2.exe
 
 En macOS o Linux:
 

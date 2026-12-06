@@ -56,8 +56,13 @@ modifications](CHANGELOG.md)
 ## Installation
 
 Plateformes prises en charge : **macOS et Linux**. La CLI et l'interface web fonctionnent aussi sous Linux dans WSL2.
-**Windows natif : bientôt disponible.** Les versions de bureau ciblent macOS (Apple Silicon et Intel) et Linux (x64) ;
-consultez [desktop/README.md](desktop/README.md) pour les détails de compilation.
+Les versions de bureau ciblent macOS (Apple Silicon et Intel) et Linux (x64).
+Sous Windows x64, installez [Git for Windows](https://gitforwindows.org/), puis téléchargez et exécutez manuellement
+[l’installeur de la préversion][windows-x64-installer], qui est non signé. Lancez **Freehand** depuis le menu Démarrer.
+Consultez [desktop/README.md](desktop/README.md#install-on-windows-x64) pour les détails de l’installation.
+
+[windows-x64-installer]:
+  https://github.com/chynggi/FreeHand-Windows/releases/download/windows-x64-0.1.2-preview.1/Freehand.Setup.0.1.2.exe
 
 Sur macOS ou Linux :
 

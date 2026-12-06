@@ -53,9 +53,14 @@ DeepSeek Harness와 비교한 결과, 실행한 모든 설정에서 가장 높�
 
 ## 설치
 
-지원 플랫폼은 **macOS와 Linux**입니다. CLI와 웹 인터페이스는 WSL2의 Linux에서도 실행됩니다. **네이티브 Windows는 곧
-지원될 예정입니다.** 데스크톱 빌드는 macOS(Apple Silicon 및 Intel)와 Linux(x64)를 대상으로 하며, 빌드에 관한 자세한
-내용은 [desktop/README.md](desktop/README.md)에 있습니다.
+CLI와 웹 인터페이스는 macOS와 Linux에서 지원되며 WSL2의 Linux에서도 실행됩니다. 데스크톱 빌드는
+macOS(Apple Silicon 및 Intel)와 Linux(x64)를 대상으로 합니다.
+Windows x64에서는 [Git for Windows](https://gitforwindows.org/)를 설치한 뒤 서명되지 않은
+[프리릴리스 설치 파일][windows-x64-installer]을 다운로드해 직접 실행합니다. 설치 후 시작 메뉴에서 **Freehand**를
+엽니다. 자세한 내용은 [Windows 설치 안내](desktop/README.md#install-on-windows-x64)를 참조하세요.
+
+[windows-x64-installer]:
+  https://github.com/chynggi/FreeHand-Windows/releases/download/windows-x64-0.1.2-preview.1/Freehand.Setup.0.1.2.exe
 
 macOS 또는 Linux에서는 다음 명령을 실행합니다.
 

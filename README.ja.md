@@ -52,8 +52,14 @@ Codex、Claude Code、Gemini CLI、OpenCode、Pi、DeepSeek Harness と比較し
 ## インストール
 
 対応プラットフォームは **macOS と Linux** です。CLI と Web インターフェイスは WSL2 上の
-Linux でも動作します。**Windows へのネイティブ対応は近日予定です**。デスクトップ版のビルド対象は macOS（Apple Silicon と
-Intel）と Linux（x64）です。ビルドの詳細は [desktop/README.md](desktop/README.md) を参照してください。
+Linux でも動作します。デスクトップ版のビルド対象は macOS（Apple Silicon と Intel）と Linux（x64）です。
+Windows x64 では [Git for Windows](https://gitforwindows.org/) をインストールし、
+署名のない[プレビュー版インストーラー][windows-x64-installer]をダウンロードして手動で実行します。
+インストール後はスタートメニューから **Freehand** を起動します。
+詳しくは [desktop/README.md](desktop/README.md#install-on-windows-x64) を参照してください。
+
+[windows-x64-installer]:
+  https://github.com/chynggi/FreeHand-Windows/releases/download/windows-x64-0.1.2-preview.1/Freehand.Setup.0.1.2.exe
 
 macOS または Linux の場合：
 
