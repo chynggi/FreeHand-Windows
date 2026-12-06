@@ -100,6 +100,39 @@ def test_a_server_that_does_not_start_or_dies_says_why(tmp_path, capsys):
     assert "dies: the server stopped" in err and "missing API key" in err
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="exercises Windows job and anonymous pipe cleanup")
+def test_windows_mcp_server_that_does_not_read_input_keeps_a_bounded_timeout(tmp_path):
+    import _winapi
+    import time
+
+    ready = tmp_path / "ready"
+    command = (
+        "import subprocess, sys, time; from pathlib import Path; "
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        "Path(sys.argv[1]).write_text(str(child.pid)); time.sleep(60)"
+    )
+    server = mcp.Stdio({"command": sys.executable, "args": ["-c", command, str(ready)]}, timeout=0.5)
+    child = None
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if ready.is_file() and (pid := ready.read_text()).isdigit():
+                child = _winapi.OpenProcess(0x00100000, False, int(pid))
+                break
+            time.sleep(0.05)
+        assert child is not None, "the subprocess did not announce its child"
+        with pytest.raises(mcp.McpError, match="did not take its input"):
+            server.send({"payload": "x" * 1000000})
+    finally:
+        try:
+            server.close()
+            if child is not None:
+                assert _winapi.WaitForSingleObject(child, 3000) == 0
+        finally:
+            if child is not None:
+                _winapi.CloseHandle(child)
+
+
 def test_tools_are_listed_and_called_over_http_with_json_and_event_stream_answers(capsys, monkeypatch):
     seen: list[dict] = []
 

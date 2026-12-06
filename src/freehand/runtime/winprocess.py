@@ -72,8 +72,9 @@ def _check(success, detail):
 
 
 class WindowsBashProcess:
-    def __init__(self, argv: list[str], process: int, job: int) -> None:
+    def __init__(self, argv: list[str], process: int, job: int, label: str) -> None:
         self.argv, self._process, self._job = argv, process, job
+        self._label = label
         self.returncode: int | None = None
         self._lock = threading.Lock()
         self._terminating = False
@@ -103,17 +104,17 @@ class WindowsBashProcess:
             if self._job is None:
                 return
             if not self._terminating:
-                _check(_terminate_job(self._job, 1), "Could not terminate Git Bash job")
+                _check(_terminate_job(self._job, 1), f"Could not terminate {self._label} job")
                 self._terminating = True
             deadline = time.monotonic() + 5
             stats = _JobAccounting()
             while True:
                 _check(_query_job(self._job, _BASIC_ACCOUNTING, ct.byref(stats), ct.sizeof(stats), None),
-                       "Could not check Git Bash job")
+                       f"Could not check {self._label} job")
                 if not stats.active:
                     return
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("Git Bash job did not terminate")
+                    raise TimeoutError(f"{self._label} job did not terminate")
                 time.sleep(0.01)
 
     def close(self) -> None:
@@ -134,17 +135,23 @@ def start_bash(argv: list[str], *, cwd: str, env: Mapping[str, str], output: Bin
         return _start(argv, cwd, env, streams=streams)
 
 
+def start_stdio(argv: list[str], *, cwd: str, env: Mapping[str, str], stdin: BinaryIO, stdout: BinaryIO,
+                stderr: BinaryIO) -> WindowsBashProcess:
+    """Start a native executable with separate streams in its own job and without a console."""
+    return _start(argv, cwd, env, streams=(stdin, stdout, stderr), label="MCP server")
+
+
 def start_terminal(argv: list[str], *, cwd: str, env: Mapping[str, str], console: int) -> WindowsBashProcess:
     """Connect an interactive shell to an existing pseudoconsole at process creation."""
     return _start(argv, cwd, env, console=console)
 
 
 def _start(argv: list[str], cwd: str, env: Mapping[str, str], *, streams: tuple[BinaryIO, ...] = (),
-           console: int | None = None) -> WindowsBashProcess:
+           console: int | None = None, label: str = "Git Bash") -> WindowsBashProcess:
     if any("\0" in value for value in (*argv, cwd)):
-        raise ValueError("Git Bash arguments and working directory cannot contain NUL")
+        raise ValueError(f"{label} arguments and working directory cannot contain NUL")
     job = _create_job(None, None)
-    _check(job, "Could not create Git Bash job")
+    _check(job, f"Could not create {label} job")
     info = _ProcessInfo()
     inherited = []
     attributes = None
@@ -168,20 +175,20 @@ def _start(argv: list[str], cwd: str, env: Mapping[str, str], *, streams: tuple[
         size = ct.c_size_t()
         _initialize(None, 2, 0, ct.byref(size))
         buffer = ct.create_string_buffer(size.value)
-        _check(_initialize(buffer, 2, 0, ct.byref(size)), "Could not initialize Git Bash startup attributes")
+        _check(_initialize(buffer, 2, 0, ct.byref(size)), f"Could not initialize {label} startup attributes")
         attributes = buffer
         for attribute, value in (attachment, (_JOB_LIST, jobs)):
             _check(_update(attributes, 0, attribute, value, ct.sizeof(value), None, None),
-                   "Could not set Git Bash startup attributes")
+                   f"Could not set {label} startup attributes")
         startup.attributes = ct.addressof(attributes)
         command = ct.create_unicode_buffer(subprocess.list2cmdline(argv))
         if any("\0" in key or "=" in key or "\0" in value for key, value in env.items()):
-            raise ValueError("Invalid Git Bash environment variable")
+            raise ValueError(f"Invalid {label} environment variable")
         entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
         environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
         _check(_create_process(argv[0], command, None, None, bool(inherited), flags, environment, cwd,
-                               ct.byref(startup), ct.byref(info)), "Could not start Git Bash in its job")
-        return WindowsBashProcess(argv, info.process, job)
+                               ct.byref(startup), ct.byref(info)), f"Could not start {label} in its job")
+        return WindowsBashProcess(argv, info.process, job, label)
     except BaseException:
         if info.process:
             _terminate_job(job, 1)
