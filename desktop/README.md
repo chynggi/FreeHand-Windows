@@ -30,7 +30,9 @@ These actions use the shared local server API, so they also work in `freehand we
 Desktop builds target **macOS (Apple Silicon and Intel)** and **Linux x64**. The release workflow builds on native
 macOS runners and Ubuntu 24.04; Linux packaging produces AppImage, deb and x86_64 RPM files.
 RPM packages are intended for Fedora users; the build matrix does not test every Linux distribution.
-Linux ARM64 desktop builds are not covered by the release matrix. **Native Windows: coming soon.**
+Linux ARM64 desktop builds are not covered by the release matrix. This fork builds a Windows x64 NSIS installer in its
+pull request CI, available as the `Freehand-windows-x64` artifact after the installation smoke test passes. A public
+Windows release is coming soon. Install [Git for Windows](https://gitforwindows.org/) before opening the app.
 The CLI and web interface support macOS and Linux, including Linux under WSL2; WSL2 desktop GUI builds are not a
 release target. The published 0.1.1 macOS previews are ad-hoc signed, not Developer ID signed/notarized;
 install them manually. See the update and release requirements below.
@@ -89,7 +91,7 @@ install `rpm xz-utils` with apt on Ubuntu, or `rpm-build xz` with dnf on Fedora.
 build tools on its Ubuntu x64 runner.
 
 ```bash
-npm run dist       # dmg and zip on macOS, AppImage, deb and rpm on Linux, in desktop/dist/
+npm run dist       # macOS: dmg/zip, Linux: AppImage/deb/rpm, Windows x64: NSIS exe, in desktop/dist/
 ```
 
 `build/icon.png` is the logo's square icon, edge to edge, for Linux and Windows. `build/icon-mac.png` is the same
