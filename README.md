@@ -50,7 +50,7 @@ them well: with weaker models, traditional harnesses still do better ([Results](
 macOS and Linux support the CLI and web interface, including Linux under WSL2. This fork supports
 `freehand doctor` and fresh `freehand -p` sessions on native Windows with Git Bash. See the
 [Windows setup instructions](docs/usage.md#native-windows). Desktop builds target macOS (Apple Silicon and Intel)
-and Linux (x64). See [desktop/README.md](desktop/README.md) for build details.
+and Linux (x64). Native Windows desktop builds are coming soon. See [desktop/README.md](desktop/README.md) for details.
 
 On macOS or Linux:
 
