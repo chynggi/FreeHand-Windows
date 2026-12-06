@@ -1337,7 +1337,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"give the task once: after -p, or as {first!r} without -p")
     if windows:
         if args.command != "doctor" and (args.command or args.task is None):
-            return _headless_error("Native Windows supports `freehand doctor` and `freehand -p TASK`.", as_json=False)
+            return _headless_error("Native Windows supports `freehand doctor` and `freehand -p TASK`.\n"
+                                   "For interactive sessions and other commands, use Freehand in WSL2. "
+                                   "Install WSL2 with `wsl --install`.", as_json=False)
         if args.task is not None and (args.cont or args.resume is not None or args.fork):
             return _headless_error("Native Windows requires a new session with `freehand -p TASK`.", as_json=args.json)
     from freehand import session
