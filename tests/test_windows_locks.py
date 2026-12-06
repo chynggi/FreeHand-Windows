@@ -159,7 +159,7 @@ def test_auth_write_is_private_before_and_after_replacement(tmp_path, monkeypatc
         env = {**os.environ, "FREEHAND_TEST_FILE": str(path)}
         encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
         out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], env=env,
-                             capture_output=True, timeout=10)
+                             capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
         assert out.returncode == 0, out.stderr
         acl = json.loads(out.stdout)
         assert acl["private"] and acl["owner"] == acl["current"] and acl["access"] == [acl["current"]]

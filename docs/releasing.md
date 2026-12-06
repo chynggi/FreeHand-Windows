@@ -65,7 +65,7 @@ npm run test:updates
 
 - CLI: macOS and Linux, including Linux under WSL2. Native Windows supports the interactive terminal and fresh
   `-p` sessions with Git Bash, as described in [Native Windows](usage.md#native-windows).
-- Web: macOS, Linux (including WSL2) and native Windows. The integrated terminal runs on macOS and Linux.
+- Web: macOS, Linux (including WSL2) and native Windows. The Windows integrated terminal uses ConPTY and Git Bash.
 - Desktop: macOS Apple Silicon/Intel and Linux x64; the release matrix uses native macOS runners and Ubuntu 24.04.
   Linux outputs are AppImage, deb and x86_64 RPM (for Fedora). The Ubuntu runner installs `rpm` and `xz-utils`
   for RPM packaging. All three formats are kept as workflow artifacts and, when `publish` is enabled, uploaded

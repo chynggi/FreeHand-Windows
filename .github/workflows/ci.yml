@@ -229,6 +229,14 @@ jobs:
           uv run --no-sync python -c "import os, sys; from freehand.runtime.shellenv import resolve_windows_bash;
           assert sys.platform == 'win32'; print(resolve_windows_bash(os.environ))"
       - run: uv run --no-sync pytest -q tests/test_windows_headless.py tests/test_windows_locks.py tests/test_daemon.py
+      - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2
+        id: chrome
+        with:
+          chrome-version: stable
+      - name: Exercise the native Web terminal in headless Chrome
+        env:
+          FREEHAND_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+        run: uv run --no-sync pytest -q tests/test_web_daily.py::test_integrated_terminal_renders_real_shell_output --require-browser
 
   result:
     name: CI result

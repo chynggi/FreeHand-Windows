@@ -135,6 +135,18 @@ def test_repeated_terminal_open_does_not_create_multiple_shells(daily):
     assert daily.eval("held.filter(r => !r.body).length") == 1
 
 
+def test_integrated_terminal_renders_real_shell_output(daily, client):
+    daily.eval("void freehandPanels.terminal.show()")
+    daily.wait_for("Boolean(document.querySelector('.term-tab.on'))")
+    daily.call("Input.insertText", {"text": "printf 'browser-%s\\n' terminal"})
+    daily.wait_for("document.querySelector('.terminal-screen').textContent.includes('printf')")
+    key(daily, "Enter")
+    daily.wait_for("document.querySelector('.terminal-screen').textContent.includes('browser-terminal')")
+    click(daily, "[aria-label='Close this terminal']")
+    daily.wait_for("!document.querySelector('.term-tab.on')")
+    assert not client.hub.workbench.terminals_running()
+
+
 @pytest.mark.parametrize("stage", ["list", "start"])
 def test_terminal_late_response_stays_with_its_original_conversation(daily, client, stage):
     second = wb.create(client, True)

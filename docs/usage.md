@@ -76,7 +76,7 @@ Use `python -m freehand login` to sign in or save an API key. `python -m freehan
 interface, and `python -m freehand web --background` starts or reuses its background server.
 
 On Windows, `!command` and configured hooks use Git Bash. Use a separate `FREEHAND_HOME` if your profile configures
-MCP servers. The Web interface's integrated terminal is available when running Freehand in WSL2.
+MCP servers. The Web interface opens a Git Bash session in its integrated terminal using Windows ConPTY.
 
 ## Providers
 

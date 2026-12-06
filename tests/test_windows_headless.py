@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -552,6 +553,16 @@ def test_windows_foreground_web_starts_real_turns(tmp_path, cli_env):
         assert request(at + "/message", {"text": "Carry on."})["result"] == "started"
         assert any(item.get("text") == "Recovered." for item in idle(at)["history"])
         assert not (cwd / "should-not-exist").exists()
+        route = "/api/workbench/terminal"
+        term = request(route, {"session": sid, "action": "start", "command": "touch user-terminal"})
+        tid = term["id"]
+        await_file(cwd / "user-terminal")
+        other = request("/api/sessions", {"project": None})["id"]
+        with pytest.raises(urllib.error.HTTPError) as error:
+            request(route, {"session": other, "id": tid, "action": "input", "text": "bad\r"})
+        assert error.value.code == 404
+        assert request(route, {"session": sid, "id": tid, "action": "resize", "rows": 40, "cols": 110})["ok"]
+        assert request(route, {"session": sid, "id": tid, "action": "close"})["ok"]
     finally:
         if web:
             web.terminate()
@@ -626,6 +637,71 @@ def test_windows_background_web_is_reused_by_concurrent_launches(tmp_path, cli_e
     while state_file.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not state_file.exists()
+
+
+def test_windows_integrated_terminal_input_resize_interrupt_and_close(tmp_path, bash, monkeypatch):
+    from freehand.terminals import Terminal
+
+    monkeypatch.setenv("FREEHAND_BASH", bash)
+    work = tmp_path / "한글 terminal"
+    work.mkdir()
+    terminal = Terminal(work, "owner")
+
+    def wait_output(value, after=0):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            state = terminal.read(after)
+            if value in state["output"]:
+                return state
+            if state["exit"] is not None:
+                break
+            time.sleep(0.03)
+        pytest.fail(f"terminal output did not contain {value!r}: {terminal.read(after)['output'][-500:]!r}")
+
+    try:
+        terminal.write("printf 'pty-%s\\n' 한글; touch local\r")
+        state = wait_output("pty-한글")
+        await_file(work / "local")
+        assert state["owner"] == "owner" and state["cwd"] == str(work)
+        terminal.resize(34, 92)
+        terminal.write("printf 'size-%s\\n' \"$(stty size)\"\r")
+        state = wait_output("size-34 92", state["cursor"])
+        terminal.write("printf 'start-%s\\n' wait; sleep 30; touch unexpected\r")
+        state = wait_output("start-wait", state["cursor"])
+        terminal.write("\x03")
+        state = wait_output("$ ", state["cursor"])
+        terminal.write("printf 'ready-%s\\n' again\r")
+        wait_output("ready-again", state["cursor"])
+        assert not (work / "unexpected").exists()
+        terminal.write("exit 7\r")
+        assert terminal.process.wait(timeout=8) == 7
+    finally:
+        terminal.close()
+        terminal.close()
+
+
+def test_windows_integrated_terminal_close_reaps_native_children(tmp_path, bash, monkeypatch):
+    import _winapi
+
+    from freehand.terminals import Terminal
+
+    monkeypatch.setenv("FREEHAND_BASH", bash)
+    (tmp_path / "child.py").write_text(
+        "import os, time\nfrom pathlib import Path\n"
+        "Path('pid.tmp').write_text(str(os.getpid()))\nos.replace('pid.tmp', 'ready')\ntime.sleep(60)\n",
+        encoding="utf-8")
+    terminal = Terminal(tmp_path, "owner")
+    handle = None
+    try:
+        terminal.write(f"{shlex.quote(Path(sys.executable).as_posix())} child.py\r")
+        await_file(tmp_path / "ready")
+        handle = _winapi.OpenProcess(0x00100000, False, int((tmp_path / "ready").read_text()))
+        terminal.close()
+        assert _winapi.WaitForSingleObject(handle, 1000) == 0
+    finally:
+        terminal.close()
+        if handle is not None:
+            _winapi.CloseHandle(handle)
 
 
 @pytest.mark.parametrize("shell", ["cmd", "powershell", "pwsh", "bash"])

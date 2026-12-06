@@ -58,6 +58,7 @@ _query_job = _api("QueryInformationJobObject", wt.BOOL, wt.HANDLE, ct.c_int, ct.
 
 _HANDLE_LIST = 0x00020002
 _JOB_LIST = 0x0002000D
+_PSEUDOCONSOLE = 0x00020016
 _EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 _CREATE_UNICODE_ENVIRONMENT = 0x00000400
 _STARTF_USESTDHANDLES = 0x00000100
@@ -81,11 +82,21 @@ class WindowsBashProcess:
         deadline = time.monotonic() + timeout if timeout is not None else None
         while True:
             remaining = 0.05 if deadline is None else min(0.05, max(0, deadline - time.monotonic()))
-            if _winapi.WaitForSingleObject(self._process, round(remaining * 1000)) == _winapi.WAIT_OBJECT_0:
-                self.returncode = _winapi.GetExitCodeProcess(self._process)
-                return self.returncode
+            with self._lock:
+                if self.returncode is not None:
+                    return self.returncode
+                if _winapi.WaitForSingleObject(self._process, round(remaining * 1000)) == _winapi.WAIT_OBJECT_0:
+                    self.returncode = _winapi.GetExitCodeProcess(self._process)
+                    return self.returncode
             if deadline is not None and time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(self.argv, timeout)
+
+    def poll(self) -> int | None:
+        with self._lock:
+            if self.returncode is None and self._job is not None:
+                if _winapi.WaitForSingleObject(self._process, 0) == _winapi.WAIT_OBJECT_0:
+                    self.returncode = _winapi.GetExitCodeProcess(self._process)
+            return self.returncode
 
     def terminate_tree(self) -> None:
         with self._lock:
@@ -116,6 +127,20 @@ class WindowsBashProcess:
 def start_bash(argv: list[str], *, cwd: str, env: Mapping[str, str], output: BinaryIO,
                stdin: BinaryIO | None = None, stderr: BinaryIO | None = None) -> WindowsBashProcess:
     """Pass only the command's standard handles and place it in the job before any Bash code runs."""
+    with ExitStack() as stack:
+        if stdin is None:
+            stdin = stack.enter_context(open(os.devnull, "rb"))
+        streams = (stdin, output) if stderr is None else (stdin, output, stderr)
+        return _start(argv, cwd, env, streams=streams)
+
+
+def start_terminal(argv: list[str], *, cwd: str, env: Mapping[str, str], console: int) -> WindowsBashProcess:
+    """Connect an interactive shell to an existing pseudoconsole at process creation."""
+    return _start(argv, cwd, env, console=console)
+
+
+def _start(argv: list[str], cwd: str, env: Mapping[str, str], *, streams: tuple[BinaryIO, ...] = (),
+           console: int | None = None) -> WindowsBashProcess:
     if any("\0" in value for value in (*argv, cwd)):
         raise ValueError("Git Bash arguments and working directory cannot contain NUL")
     job = _create_job(None, None)
@@ -124,38 +149,38 @@ def start_bash(argv: list[str], *, cwd: str, env: Mapping[str, str], output: Bin
     inherited = []
     attributes = None
     try:
-        with ExitStack() as stack:
-            if stdin is None:
-                stdin = stack.enter_context(open(os.devnull, "rb"))
+        startup = _StartupInfoEx()
+        startup.startup.cb = ct.sizeof(startup)
+        flags = _EXTENDED_STARTUPINFO_PRESENT | _CREATE_UNICODE_ENVIRONMENT
+        if console is None:
             current = _winapi.GetCurrentProcess()
-            streams = (stdin, output) if stderr is None else (stdin, output, stderr)
             for file in streams:
                 inherited.append(_winapi.DuplicateHandle(current, msvcrt.get_osfhandle(file.fileno()), current,
                                                          0, True, _winapi.DUPLICATE_SAME_ACCESS))
-            handles = (wt.HANDLE * len(inherited))(*inherited)
-            jobs = (wt.HANDLE * 1)(job)
-            size = ct.c_size_t()
-            _initialize(None, 2, 0, ct.byref(size))
-            buffer = ct.create_string_buffer(size.value)
-            _check(_initialize(buffer, 2, 0, ct.byref(size)), "Could not initialize Git Bash startup attributes")
-            attributes = buffer
-            for attribute, value in ((_HANDLE_LIST, handles), (_JOB_LIST, jobs)):
-                _check(_update(attributes, 0, attribute, value, ct.sizeof(value), None, None),
-                       "Could not set Git Bash startup attributes")
-            startup = _StartupInfoEx()
-            startup.startup.cb = ct.sizeof(startup)
             startup.startup.flags = _STARTF_USESTDHANDLES
             startup.startup.stdin, startup.startup.stdout = inherited[:2]
             startup.startup.stderr = inherited[-1]
-            startup.attributes = ct.addressof(attributes)
-            command = ct.create_unicode_buffer(subprocess.list2cmdline(argv))
-            if any("\0" in key or "=" in key or "\0" in value for key, value in env.items()):
-                raise ValueError("Invalid Git Bash environment variable")
-            entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
-            environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
-            flags = _EXTENDED_STARTUPINFO_PRESENT | _CREATE_UNICODE_ENVIRONMENT | subprocess.CREATE_NO_WINDOW
-            _check(_create_process(argv[0], command, None, None, True, flags, environment, cwd,
-                                   ct.byref(startup), ct.byref(info)), "Could not start Git Bash in its job")
+            flags |= subprocess.CREATE_NO_WINDOW
+            attachment = (_HANDLE_LIST, (wt.HANDLE * len(inherited))(*inherited))
+        else:
+            attachment = (_PSEUDOCONSOLE, wt.HANDLE(console))
+        jobs = (wt.HANDLE * 1)(job)
+        size = ct.c_size_t()
+        _initialize(None, 2, 0, ct.byref(size))
+        buffer = ct.create_string_buffer(size.value)
+        _check(_initialize(buffer, 2, 0, ct.byref(size)), "Could not initialize Git Bash startup attributes")
+        attributes = buffer
+        for attribute, value in (attachment, (_JOB_LIST, jobs)):
+            _check(_update(attributes, 0, attribute, value, ct.sizeof(value), None, None),
+                   "Could not set Git Bash startup attributes")
+        startup.attributes = ct.addressof(attributes)
+        command = ct.create_unicode_buffer(subprocess.list2cmdline(argv))
+        if any("\0" in key or "=" in key or "\0" in value for key, value in env.items()):
+            raise ValueError("Invalid Git Bash environment variable")
+        entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))
+        environment = ct.create_unicode_buffer("\0".join(entries) + "\0\0")
+        _check(_create_process(argv[0], command, None, None, bool(inherited), flags, environment, cwd,
+                               ct.byref(startup), ct.byref(info)), "Could not start Git Bash in its job")
         return WindowsBashProcess(argv, info.process, job)
     except BaseException:
         if info.process:
