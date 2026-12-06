@@ -126,7 +126,7 @@ def test_one_required_result_checks_skips_and_failures_without_skipping_the_work
     result = job(source, "result")
     assert "name: CI result" in result and "if: always()" in result
     checks = re.findall(r"^  ([\w-]+):$", source.split("jobs:", 1)[1], re.MULTILINE)
-    needs = re.search(r"needs: \[([^]]+)\]", result).group(1).split(", ")
+    needs = re.split(r",\s*", re.search(r"needs: \[([^]]+)\]", result).group(1))
     assert set(needs) == set(checks) - {"result"}
     assert "toJSON(needs)" in result and "ci.py result" in result
     for name in set(needs) - {"scope", "quality"}:
