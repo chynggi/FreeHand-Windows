@@ -350,16 +350,25 @@ class Client:
         return self.request("tools/call", {"name": tool, "arguments": arguments})
 
 
-def _socket_path(name: str, spec: dict[str, Any]) -> Path:
-    """Stable Unix socket path for a persistent stdio server (changes when its command, args or env change)."""
+def _endpoint_identity(name: str, spec: dict[str, Any]) -> tuple[str, str]:
+    """Identify one server configuration, including its expanded environment."""
     sig = hashlib.sha256(json.dumps({
         "command": spec.get("command"), "args": spec.get("args") or [],
         "cwd": spec.get("cwd"), "env": {str(k): expand(v) for k, v in sorted((spec.get("env") or {}).items())},
     }, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:20], sig
+
+
+def _windows_endpoint_path(name: str, spec: dict[str, Any]) -> Path:
+    short, sig = _endpoint_identity(name, spec)
+    return auth.home() / "mcp" / f"{short}-{sig}.json"
+
+
+def _socket_path(name: str, spec: dict[str, Any]) -> Path:
+    short, sig = _endpoint_identity(name, spec)
     root = auth.home() / "mcp"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Unix socket paths are limited (~104 bytes on macOS), so keep the basename short.
-    short = re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:20]
     path = root / f"{short}-{sig}.sock"
     if len(os.fsencode(path)) > 96:
         path = Path(tempfile.gettempdir()) / f"fh-mcp-{os.getuid() if hasattr(os, 'getuid') else 0}-{sig}.sock"
@@ -388,7 +397,11 @@ def _sock_call(sock_path: Path, payload: dict[str, Any], timeout: float) -> dict
 
 
 def serve_daemon(name: str, spec: dict[str, Any], idle_s: float = DAEMON_IDLE_S) -> int:
-    """Keep one stdio MCP server alive behind a 0600 Unix domain socket until idle for *idle_s* seconds."""
+    """Keep one stdio MCP server alive until idle for *idle_s* seconds."""
+    if os.name == "nt":
+        from freehand import mcp_windows
+
+        return mcp_windows.serve(_windows_endpoint_path(name, spec), name, spec, idle_s)
     if not hasattr(socket, "AF_UNIX"):
         return 1
     sock_path = _socket_path(name, spec)
@@ -493,9 +506,14 @@ class PersistentClient:
 
 
 def open_client(name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> Any:
-    """Use PersistentClient when *spec* opts into persistent stdio mode on a POSIX host, else a fresh Client."""
-    if spec.get("persistent") and not spec.get("url") and hasattr(socket, "AF_UNIX"):
-        return PersistentClient(name, spec, timeout=timeout)
+    """Open the selected persistent or per-call transport."""
+    if spec.get("persistent") and not spec.get("url"):
+        if os.name == "nt":
+            from freehand import mcp_windows
+
+            return mcp_windows.PersistentClient(_windows_endpoint_path(name, spec), name, timeout)
+        if hasattr(socket, "AF_UNIX"):
+            return PersistentClient(name, spec, timeout=timeout)
     return Client(name, spec, timeout=timeout)
 
 

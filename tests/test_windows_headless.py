@@ -343,7 +343,7 @@ def test_windows_cli_headless(tmp_path, cli_env, mode):
 
 
 @pytest.mark.parametrize(("case", "expected"), [
-    ("missing", "Git Bash not found"), ("invalid", "FREEHAND_BASH"), ("mcp", "MCP"),
+    ("missing", "Git Bash not found"), ("invalid", "FREEHAND_BASH"),
     ("fork", "without --fork"),
     ("bare", "freehand -p"), ("update", "freehand -p"),
 ])
@@ -357,8 +357,6 @@ def test_windows_cli_preflight(tmp_path, cli_env, case, expected):
                 cli_env.pop(key, None)
         elif case == "invalid":
             cli_env["FREEHAND_BASH"] = "bash.exe"
-        elif case == "mcp":
-            settings["mcp_servers"] = {"example": {"command": "fake"}}
         elif case == "fork":
             args.append("--" + case)
         elif case in {"bare", "update"}:

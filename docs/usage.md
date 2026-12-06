@@ -75,8 +75,9 @@ or use `--continue -p TASK` to send another message from a script.
 Use `python -m freehand login` to sign in or save an API key. `python -m freehand web` opens the local browser
 interface, and `python -m freehand web --background` starts or reuses its background server.
 
-On Windows, `!command` and configured hooks use Git Bash. Use a separate `FREEHAND_HOME` if your profile configures
-MCP servers. The Web interface opens a Git Bash session in its integrated terminal using Windows ConPTY.
+On Windows, `!command` and configured hooks use Git Bash. The Web interface opens a Git Bash session in its integrated
+terminal using Windows ConPTY. Windows supports HTTP and stdio MCP servers, including persistent stdio. For a stdio
+server, configure its Windows executable and arguments directly, such as `node.exe server.js` or `python.exe server.py`.
 
 ## Providers
 

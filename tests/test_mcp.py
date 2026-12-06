@@ -133,6 +133,67 @@ def test_windows_mcp_server_that_does_not_read_input_keeps_a_bounded_timeout(tmp
                 _winapi.CloseHandle(child)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="exercises the Windows persistent MCP transport")
+def test_windows_persistent_mcp_reuses_one_server_for_concurrent_clients(stdio_server):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+
+    from freehand import mcp_windows
+
+    server = STDIO_SERVER.replace('text = f"', 'text = f"{os.getpid()} | ')
+    stdio_server.write_text(server, encoding="utf-8")
+    spec = {**session.load_settings()["mcp_servers"]["files"], "persistent": True}
+    session.save_setting("mcp_servers", {"files": spec})
+    endpoint = mcp._windows_endpoint_path("files", spec)
+
+    def call(text):
+        with mcp.open_client("files", spec, timeout=20) as client:
+            return client.call("echo", {"text": text})["content"][0]["text"].split(" | ", 2)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(call, ["first", "second"])
+        assert first[0].isdigit() and first[0] == second[0]
+        assert [first[1], second[1]] == ["first", "second"]
+        assert call("third")[0] == first[0]
+        port, _ = mcp_windows._read_state(endpoint)
+        with pytest.raises(mcp.McpError, match="could not prove its identity"):
+            mcp_windows.request((port, b"x" * 32), {"op": "stop"}, 5)
+        assert call("fourth")[0] == first[0]
+    finally:
+        state = mcp_windows._read_state(endpoint)
+        if state is not None:
+            mcp_windows.request(state, {"op": "stop"}, 5)
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and endpoint.is_file():
+                time.sleep(0.05)
+    assert not endpoint.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="exercises the Windows persistent MCP transport")
+def test_windows_persistent_mcp_expires_and_removes_its_endpoint(stdio_server, tmp_path):
+    from freehand import mcp_windows
+    from freehand.runtime import privatefile
+
+    endpoint = tmp_path / "mcp.json"
+    written = threading.Event()
+    original = privatefile.write_private
+
+    def notify(path, data):
+        original(path, data)
+        written.set()
+
+    spec = session.load_settings()["mcp_servers"]["files"]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(privatefile, "write_private", notify)
+        worker = threading.Thread(target=mcp_windows.serve, args=(endpoint, "files", spec, 1), daemon=True)
+        worker.start()
+        assert written.wait(15), "the daemon never published its protected endpoint"
+        worker.join(10)
+    assert not worker.is_alive()
+    assert not endpoint.exists()
+
+
 def test_tools_are_listed_and_called_over_http_with_json_and_event_stream_answers(capsys, monkeypatch):
     seen: list[dict] = []
 

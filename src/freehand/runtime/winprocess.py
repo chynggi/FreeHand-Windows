@@ -54,7 +54,23 @@ _delete = _api("DeleteProcThreadAttributeList", None, ct.c_void_p)
 _create_process = _api("CreateProcessW", wt.BOOL, wt.LPCWSTR, wt.LPWSTR, ct.c_void_p, ct.c_void_p, wt.BOOL, wt.DWORD,
                        ct.c_void_p, wt.LPCWSTR, ct.POINTER(_StartupInfoEx), ct.POINTER(_ProcessInfo))
 _terminate_job = _api("TerminateJobObject", wt.BOOL, wt.HANDLE, wt.UINT)
+_set_job = _api("SetInformationJobObject", wt.BOOL, wt.HANDLE, ct.c_int, ct.c_void_p, wt.DWORD)
 _query_job = _api("QueryInformationJobObject", wt.BOOL, wt.HANDLE, ct.c_int, ct.c_void_p, wt.DWORD, ct.c_void_p)
+
+class _JobLimits(ct.Structure):
+    _fields_ = [
+        ("process_time", ct.c_longlong), ("job_time", ct.c_longlong), ("flags", wt.DWORD),
+        ("min_working_set", ct.c_size_t), ("max_working_set", ct.c_size_t), ("active_processes", wt.DWORD),
+        ("affinity", ct.c_size_t), ("priority", wt.DWORD), ("scheduling", wt.DWORD),
+    ]
+
+
+class _ExtendedJobLimits(ct.Structure):
+    _fields_ = [
+        ("basic", _JobLimits), ("io_counts", ct.c_ulonglong * 6), ("process_memory", ct.c_size_t),
+        ("job_memory", ct.c_size_t), ("peak_process_memory", ct.c_size_t), ("peak_job_memory", ct.c_size_t),
+    ]
+
 
 _HANDLE_LIST = 0x00020002
 _JOB_LIST = 0x0002000D
@@ -63,6 +79,8 @@ _EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 _CREATE_UNICODE_ENVIRONMENT = 0x00000400
 _STARTF_USESTDHANDLES = 0x00000100
 _BASIC_ACCOUNTING = 1
+_EXTENDED_LIMITS = 9
+_KILL_ON_JOB_CLOSE = 0x00002000
 
 
 def _check(success, detail):
@@ -138,7 +156,7 @@ def start_bash(argv: list[str], *, cwd: str, env: Mapping[str, str], output: Bin
 def start_stdio(argv: list[str], *, cwd: str, env: Mapping[str, str], stdin: BinaryIO, stdout: BinaryIO,
                 stderr: BinaryIO) -> WindowsBashProcess:
     """Start a native executable with separate streams in its own job and without a console."""
-    return _start(argv, cwd, env, streams=(stdin, stdout, stderr), label="MCP server")
+    return _start(argv, cwd, env, streams=(stdin, stdout, stderr), label="MCP server", kill_on_close=True)
 
 
 def start_terminal(argv: list[str], *, cwd: str, env: Mapping[str, str], console: int) -> WindowsBashProcess:
@@ -147,7 +165,7 @@ def start_terminal(argv: list[str], *, cwd: str, env: Mapping[str, str], console
 
 
 def _start(argv: list[str], cwd: str, env: Mapping[str, str], *, streams: tuple[BinaryIO, ...] = (),
-           console: int | None = None, label: str = "Git Bash") -> WindowsBashProcess:
+           console: int | None = None, label: str = "Git Bash", kill_on_close: bool = False) -> WindowsBashProcess:
     if any("\0" in value for value in (*argv, cwd)):
         raise ValueError(f"{label} arguments and working directory cannot contain NUL")
     job = _create_job(None, None)
@@ -156,6 +174,10 @@ def _start(argv: list[str], cwd: str, env: Mapping[str, str], *, streams: tuple[
     inherited = []
     attributes = None
     try:
+        if kill_on_close:
+            limits = _ExtendedJobLimits()
+            limits.basic.flags = _KILL_ON_JOB_CLOSE
+            _check(_set_job(job, _EXTENDED_LIMITS, ct.byref(limits), ct.sizeof(limits)), f"Could not limit {label} job")
         startup = _StartupInfoEx()
         startup.startup.cb = ct.sizeof(startup)
         flags = _EXTENDED_STARTUPINFO_PRESENT | _CREATE_UNICODE_ENVIRONMENT

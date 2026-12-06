@@ -1359,12 +1359,6 @@ def main(argv: list[str] | None = None) -> int:
             shellenv.resolve_windows_bash(os.environ)
         except RuntimeError as exc:
             return _headless_error(str(exc), as_json=args.json)
-    if windows and args.command is None:
-        from freehand import mcp
-
-        if mcp.servers(settings):
-            return _headless_error("Native Windows cannot run a session with configured MCP servers.",
-                                   as_json=args.json)
     if args.command:
         return int(args.func(args))
     cwd = Path.cwd()

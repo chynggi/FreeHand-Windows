@@ -501,11 +501,6 @@ class Controller:
         Returns "started" or "queued". Raises ControlError when there is nothing to sign a request with."""
         if mode not in ("steer", "queue"):
             raise ControlError("Message mode must be steer or queue.")
-        if os.name == "nt":
-            from freehand import mcp
-
-            if mcp.servers(session.load_settings()):
-                raise ControlError("Native Windows cannot run a session with configured MCP servers.")
         text = text.strip()
         if not text and not images:
             raise ControlError("The message is empty.")
