@@ -73,7 +73,7 @@ def _read_state(path: Path) -> Endpoint | None:
 def serve(path: Path, name: str, spec: dict[str, Any], idle_s: float) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     key = secrets.token_bytes(32)
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+    with filelock.hold(path.with_suffix(".live"), blocking=False), socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(16)
         listener.settimeout(min(1, idle_s))
@@ -163,26 +163,43 @@ class PersistentClient:
         return self
 
     def _ensure(self) -> Endpoint:
-        endpoint = self._ready()
-        if endpoint is not None:
-            return endpoint
-        prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "freehand"]
-        proc = subprocess.Popen([*prefix, "mcp", "_daemon", self.name],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+        proc = None
         deadline = time.monotonic() + min(15, self.timeout)
-        while time.monotonic() < deadline:
-            endpoint = self._ready()
-            if endpoint is not None:
-                return endpoint
-            if proc.poll() is not None:
-                raise McpError(f"the persistent server stopped during startup (exit status {proc.returncode})")
-            time.sleep(0.05)
-        proc.terminate()
-        proc.wait()
-        raise McpError("the persistent server did not start in time")
+        try:
+            while time.monotonic() < deadline:
+                endpoint = self._ready()
+                if endpoint is not None:
+                    proc = None
+                    return endpoint
+                if proc is None and not self._running():
+                    with filelock.hold(self.path.with_suffix(".lock")):
+                        self.path.unlink(missing_ok=True)
+                    prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "freehand"]
+                    proc = subprocess.Popen([*prefix, "mcp", "_daemon", self.name],
+                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL,
+                                            creationflags=subprocess.DETACHED_PROCESS |
+                                            subprocess.CREATE_NEW_PROCESS_GROUP)
+                if proc is not None and proc.poll() is not None:
+                    raise McpError(f"the persistent server stopped during startup (exit status {proc.returncode})")
+                time.sleep(0.05)
+            raise McpError("the persistent server did not start in time")
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+    def _running(self) -> bool:
+        # The OS releases this lock on a crash, even when the stale endpoint file is still present.
+        try:
+            with filelock.hold(self.path.with_suffix(".live"), blocking=False):
+                return False
+        except BlockingIOError:
+            return True
 
     def _ready(self) -> Endpoint | None:
+        if not self._running():
+            return None
         with filelock.hold(self.path.with_suffix(".lock"), shared=True):
             endpoint = _read_state(self.path)
         if endpoint is not None:
@@ -190,7 +207,8 @@ class PersistentClient:
                 if request(endpoint, {"op": "ping"}, min(2, self.timeout)).get("ok"):
                     return endpoint
             except TimeoutError:
-                raise McpError("the existing persistent MCP proxy did not answer") from None
+                if self._running():
+                    raise McpError("the existing persistent MCP proxy did not answer") from None
             except (OSError, McpError, ValueError):
                 pass
         return None
