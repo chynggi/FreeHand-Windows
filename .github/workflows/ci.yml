@@ -180,6 +180,35 @@ jobs:
       - run: npm run test:updates
         working-directory: desktop
 
+  windows-desktop:
+    needs: [scope, quality]
+    if: needs.scope.outputs.full == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - run: uv sync --locked --extra dev --python 3.10
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run bundle:cli
+        working-directory: desktop
+      - name: Build the Windows x64 installer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --win nsis --x64 --publish never
+        working-directory: desktop
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Freehand-windows-x64
+          path: desktop/dist/*.exe
+          if-no-files-found: error
+
   windows-headless:
     needs: [scope, quality]
     if: needs.scope.outputs.full == 'true'
@@ -198,7 +227,9 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [scope, quality, core, browser, runtime-python39, install-script, desktop-dependencies, windows-headless]
+    needs:
+      [scope, quality, core, browser, runtime-python39, install-script, desktop-dependencies, windows-headless,
+       windows-desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
