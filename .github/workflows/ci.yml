@@ -203,6 +203,12 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npx electron-builder --win nsis --x64 --publish never
         working-directory: desktop
+      - name: Test the installed app and bundled Web service
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath desktop/dist -File -Filter '*.exe')
+          if ($installers.Count -ne 1) { throw 'Expected one x64 installer' }
+          $env:FREEHAND_WINDOWS_INSTALLER = $installers[0].FullName
+          uv run --no-sync pytest -q tests/test_windows_desktop.py --tb=short
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Freehand-windows-x64
@@ -227,9 +233,8 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs:
-      [scope, quality, core, browser, runtime-python39, install-script, desktop-dependencies, windows-headless,
-       windows-desktop]
+    needs: [scope, quality, core, browser, runtime-python39, install-script, desktop-dependencies, windows-headless,
+      windows-desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
