@@ -30,12 +30,22 @@ These actions use the shared local server API, so they also work in `freehand we
 Desktop builds target **macOS (Apple Silicon and Intel)** and **Linux x64**. The release workflow builds on native
 macOS runners and Ubuntu 24.04; Linux packaging produces AppImage, deb and x86_64 RPM files.
 RPM packages are intended for Fedora users; the build matrix does not test every Linux distribution.
-Linux ARM64 desktop builds are not covered by the release matrix. This fork builds a Windows x64 NSIS installer in its
-pull request CI, available as the `Freehand-windows-x64` artifact after the installation smoke test passes. A public
-Windows release is coming soon. Install [Git for Windows](https://gitforwindows.org/) before opening the app.
+Linux ARM64 desktop builds are not covered by the release matrix. This fork also provides a
+[Windows x64 preview](https://github.com/chynggi/FreeHand-Windows/releases/tag/windows-x64-0.1.2-preview.1).
 The CLI and web interface support macOS and Linux, including Linux under WSL2; WSL2 desktop GUI builds are not a
 release target. The published 0.1.1 macOS previews are ad-hoc signed, not Developer ID signed/notarized;
 install them manually. See the update and release requirements below.
+
+## Install on Windows x64
+
+1. Install [Git for Windows](https://gitforwindows.org/).
+2. Download and run the unsigned [Windows x64 NSIS installer][windows-x64-installer].
+   Follow the installer's prompts to install the preview manually.
+3. Open **Freehand** from the Start menu. The installer includes the CLI, so no separate Python or Node
+   installation is needed.
+
+[windows-x64-installer]:
+  https://github.com/chynggi/FreeHand-Windows/releases/download/windows-x64-0.1.2-preview.1/Freehand.Setup.0.1.2.exe
 
 ## Install the RPM on Fedora
 

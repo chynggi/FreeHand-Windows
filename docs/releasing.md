@@ -72,7 +72,11 @@ npm run test:updates
   to the draft GitHub release. This does not create a dnf repository. Other Linux distributions are not tested
   by this matrix; Linux ARM64 desktop packages and WSL2 desktop GUI builds are not covered.
   This fork's Windows x64 CI builds an NSIS installer and tests the installed app against an offline model.
-  Download `Freehand-windows-x64` from a successful run. A signed Windows release is coming soon.
+  The published [Windows x64 preview][windows-x64-preview] uses the unsigned installer from the successful main build.
+  See [manual installation](../desktop/README.md#install-on-windows-x64) for setup and download instructions.
+
+[windows-x64-preview]:
+  https://github.com/chynggi/FreeHand-Windows/releases/tag/windows-x64-0.1.2-preview.1
 
 A configured workflow is not evidence that a signed installer has shipped. See
 [desktop/README.md](../desktop/README.md) for signing, notarization and update-feed requirements.

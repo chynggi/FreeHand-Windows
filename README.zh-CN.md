@@ -49,9 +49,9 @@ Freehand 得分最高、成本最低，平均耗时也最短。
 
 macOS 和 Linux 支持命令行和 Web 界面，命令行和 Web 界面也可在 WSL2 的 Linux 环境中运行。
 此分支在原生 Windows 上通过 Git Bash 支持交互式命令行、`freehand -p` 和 `freehand web`。请参阅
-[Windows 配置说明](docs/usage.md#native-windows)。原生 Windows 桌面版 coming soon（即将支持）。
-桌面构建面向 macOS（Apple Silicon 和 Intel）及 Linux（x64），
-构建说明见 [desktop/README.md](desktop/README.md)。
+[Windows 配置说明](docs/usage.md#native-windows)和
+[Windows x64 桌面版安装说明](desktop/README.md#install-on-windows-x64)。
+桌面版还支持 macOS（Apple Silicon 和 Intel）及 Linux（x64）。
 
 在 macOS 或 Linux 上安装：
 
@@ -94,6 +94,13 @@ freehand web              # 在浏览器中打开同样的会话
 </p>
 
 桌面应用是可选的：文件、改动、Git 和终端都在对话旁边，并且与终端版共用同一套会话和设置，在一边开始的会话可以在另一边继续。
+
+在 Windows x64 上，先安装 [Git for Windows](https://gitforwindows.org/)，然后下载并手动运行未签名的
+[Windows x64 预览版安装程序][windows-x64-installer]。
+安装后从开始菜单打开 **Freehand**。安装包内含命令行工具。
+
+[windows-x64-installer]:
+  https://github.com/chynggi/FreeHand-Windows/releases/download/windows-x64-0.1.2-preview.1/Freehand.Setup.0.1.2.exe
 
 [GitHub Releases](https://github.com/microsoft/FreeHand/releases) 已提供未签名预览版安装包（macOS Apple Silicon
 `.dmg`/`.zip` 及 Linux `.AppImage`、`.deb` 与 `.rpm`）。由于正式的 Apple 签名公证安装包暂未发布，macOS 用户下载后请先将

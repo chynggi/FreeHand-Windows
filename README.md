@@ -49,8 +49,9 @@ them well: with weaker models, traditional harnesses still do better ([Results](
 
 macOS and Linux support the CLI and web interface, including Linux under WSL2. This fork supports the interactive
 CLI, `freehand -p`, and `freehand web` on native Windows with Git Bash. See the
-[Windows setup instructions](docs/usage.md#native-windows). Desktop builds target macOS (Apple Silicon and Intel)
-and Linux (x64). Native Windows desktop builds are coming soon. See [desktop/README.md](desktop/README.md) for details.
+[Windows setup instructions](docs/usage.md#native-windows) and the
+[Windows x64 desktop installation guide](desktop/README.md#install-on-windows-x64). Desktop builds also target macOS
+(Apple Silicon and Intel) and Linux (x64).
 
 On macOS or Linux:
 
@@ -95,6 +96,13 @@ Every command, key, slash command and setting is in [docs/usage.md](docs/usage.m
 
 The desktop app is optional. It puts files, changes, Git and a terminal next to the conversation, and shares its
 sessions and settings with the terminal, so a session started in one continues in the other.
+
+On Windows x64, install [Git for Windows](https://gitforwindows.org/), then download and run the unsigned
+[Windows x64 preview installer][windows-x64-installer].
+Open **Freehand** from the Start menu. The installer includes the CLI.
+
+[windows-x64-installer]:
+  https://github.com/chynggi/FreeHand-Windows/releases/download/windows-x64-0.1.2-preview.1/Freehand.Setup.0.1.2.exe
 
 Unsigned preview installers (macOS Apple Silicon `.dmg`/`.zip` and Linux `.AppImage`, `.deb` and `.rpm`) are
 available on [GitHub Releases](https://github.com/microsoft/FreeHand/releases). Because signed and notarized macOS
