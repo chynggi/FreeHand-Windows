@@ -277,7 +277,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
 }
 
-COMMAND_TOOLS = ("bash", "powershell")
+COMMAND_TOOLS = ("bash", "powershell", "cmd")
 
 
 def tool_specs(user: str = "root", command_shell: str = "bash") -> list[dict[str, Any]]:
@@ -289,6 +289,13 @@ def tool_specs(user: str = "root", command_shell: str = "bash") -> list[dict[str
             f"Run a {label} command as {user} in the session working directory. Use PowerShell syntax, "
             "including single-quoted literal strings and & to invoke a quoted executable path. Returns combined "
             "stdout and stderr and the exit code. Use exit $LASTEXITCODE to pass through a native program's status. "
+            "The process tree is terminated on timeout_s."
+        ))
+    elif command_shell == "cmd":
+        specs[0].update(name="cmd", description=(
+            f"Run a Windows CMD batch command as {user} in the session working directory. Use CMD batch syntax, "
+            "double quotes around paths with spaces, and double percent signs for FOR variables. Returns combined "
+            "stdout and stderr and the exit code. Use exit /b to set a status. "
             "The process tree is terminated on timeout_s."
         ))
     params = specs[0]["parameters"]
@@ -783,7 +790,7 @@ class Agent:
 
     @property
     def command_tool(self) -> str:
-        return "powershell" if self.command_shell in _winshell.POWERSHELLS else "bash"
+        return "powershell" if self.command_shell in _winshell.POWERSHELLS else self.command_shell
 
     @property
     def tools(self) -> list[dict[str, Any]]:
@@ -925,7 +932,7 @@ class Agent:
             if not isinstance(data, dict):
                 raise ValueError("config.json must be a JSON object")
             _compaction.validate(data.get("compaction"))
-            if data.get("command_shell", "bash") not in ("bash", *_winshell.POWERSHELLS):
+            if data.get("command_shell", "bash") not in ("bash", *_winshell.WINDOWS_COMMAND_SHELLS):
                 raise ValueError("unknown command_shell")
             if "progress_updates" in data and type(data["progress_updates"]) is not bool:
                 raise ValueError("progress_updates must be true or false")
@@ -1553,9 +1560,15 @@ class Agent:
         with contextlib.ExitStack() as shell_args, open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
+            raw_tail = None
             if tool_name == "powershell":
                 shell = _winshell.resolve_powershell(self.command_shell, os.environ)
                 argv = shell_args.enter_context(_winshell.powershell_command(shell, self.command_shell, cmd))
+            elif tool_name == "cmd":
+                shell = _winshell.resolve_cmd(os.environ)
+                argv, raw_tail, source = shell_args.enter_context(_winshell.cmd_command(shell, cmd))
+                env = {key: value for key, value in env.items() if key.upper() != "FREEHAND_CMD_SCRIPT"}
+                env["FREEHAND_CMD_SCRIPT"] = source
             elif windows:
                 shell = _shellenv.resolve_windows_bash(os.environ)
                 argv = _shellenv.windows_bash_command(shell, cmd)
@@ -1565,9 +1578,10 @@ class Agent:
             killed = False
             try:
                 if windows:
-                    if tool_name == "powershell":
+                    if tool_name != "bash":
+                        label = _winshell.POWERSHELLS.get(self.command_shell, "CMD")
                         p = _winprocess.start_native(argv, cwd=os.path.abspath(cwd), env=env, output=f,
-                                                     label=_winshell.POWERSHELLS[self.command_shell])
+                                                     label=label, raw_tail=raw_tail)
                     else:
                         win_env = _shellenv.windows_bash_environment(shell, env)
                         p = _winprocess.start_bash(argv, cwd=os.path.abspath(cwd), env=win_env, output=f)

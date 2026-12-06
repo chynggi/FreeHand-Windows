@@ -154,9 +154,9 @@ def start_bash(argv: list[str], *, cwd: str, env: Mapping[str, str], output: Bin
 
 
 def start_native(argv: list[str], *, cwd: str, env: Mapping[str, str], output: BinaryIO,
-                 label: str) -> WindowsBashProcess:
+                 label: str, raw_tail: str | None = None) -> WindowsBashProcess:
     with open(os.devnull, "rb") as stdin:
-        return _start(argv, cwd, env, streams=(stdin, output), label=label)
+        return _start(argv, cwd, env, streams=(stdin, output), label=label, raw_tail=raw_tail)
 
 
 def start_stdio(argv: list[str], *, cwd: str, env: Mapping[str, str], stdin: BinaryIO, stdout: BinaryIO,
@@ -171,7 +171,8 @@ def start_terminal(argv: list[str], *, cwd: str, env: Mapping[str, str], console
 
 
 def _start(argv: list[str], cwd: str, env: Mapping[str, str], *, streams: tuple[BinaryIO, ...] = (),
-           console: int | None = None, label: str = "Git Bash", kill_on_close: bool = False) -> WindowsBashProcess:
+           console: int | None = None, label: str = "Git Bash", kill_on_close: bool = False,
+           raw_tail: str | None = None) -> WindowsBashProcess:
     if any("\0" in value for value in (*argv, cwd)):
         raise ValueError(f"{label} arguments and working directory cannot contain NUL")
     job = _create_job(None, None)
@@ -209,7 +210,10 @@ def _start(argv: list[str], cwd: str, env: Mapping[str, str], *, streams: tuple[
             _check(_update(attributes, 0, attribute, value, ct.sizeof(value), None, None),
                    f"Could not set {label} startup attributes")
         startup.attributes = ct.addressof(attributes)
-        command = ct.create_unicode_buffer(subprocess.list2cmdline(argv))
+        command_line = subprocess.list2cmdline(argv)
+        if raw_tail is not None:
+            command_line += " " + raw_tail
+        command = ct.create_unicode_buffer(command_line)
         if any("\0" in key or "=" in key or "\0" in value for key, value in env.items()):
             raise ValueError(f"Invalid {label} environment variable")
         entries = (f"{key}={env[key]}" for key in sorted(env, key=str.upper))

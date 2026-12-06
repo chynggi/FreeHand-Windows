@@ -1064,4 +1064,6 @@ def own_command(command_shell: str = "bash") -> str:
         from freehand.runtime.winshell import quote_powershell
 
         return f"& {quote_powershell(sys.executable)} -m freehand"
+    if command_shell == "cmd":
+        return f'"{sys.executable}" -m freehand'
     return f"{shlex.quote(sys.executable)} -m freehand"

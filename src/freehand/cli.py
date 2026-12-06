@@ -580,13 +580,15 @@ def _windows_utf8(stream: Any) -> None:
 
 
 def _command_shell_problem(kind: str) -> str | None:
-    if not isinstance(kind, str) or kind not in ("bash", *winshell.POWERSHELLS):
+    if not isinstance(kind, str) or kind not in ("bash", *winshell.WINDOWS_COMMAND_SHELLS):
         return f"Unknown command shell {kind!r}."
     if sys.platform != "win32":
         return f"{kind} command sessions require Windows." if kind != "bash" else None
     try:
         if kind == "bash":
             shellenv.resolve_windows_bash(os.environ)
+        elif kind == "cmd":
+            winshell.resolve_cmd(os.environ)
         else:
             winshell.resolve_powershell(kind, os.environ)
     except RuntimeError as exc:
@@ -1238,7 +1240,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="freehand", description="An agent harness that leaves the decisions to the model. "
                                      "Run without a command for an interactive session in the current directory.")
     parser.add_argument("--version", action="version", version=f"freehand {__version__}")
-    parser.add_argument("--command-shell", choices=("bash", *winshell.POWERSHELLS),
+    parser.add_argument("--command-shell", choices=("bash", *winshell.WINDOWS_COMMAND_SHELLS),
                         help="command shell for a new Windows session (default: Bash)")
     parser.add_argument("-p", "--print", dest="task", metavar="TASK", help="run TASK without the interactive UI; "
                         "activity goes to stderr, the final summary to stdout. `-p -` reads TASK from standard input")
