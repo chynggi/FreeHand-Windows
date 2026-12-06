@@ -246,6 +246,29 @@ jobs:
           uv run --no-sync pytest -q tests/test_windows_headless.py
           -k "msys2 or windows_bash_timeout_or_cancel or windows_hook_timeout_and_background_handoff or
           windows_integrated_terminal_close_reaps_native_children or windows_user_shell_streams_and_can_be_cancelled"
+      - name: Verify the published win-bash command interpreter
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'win-bash.zip'
+          $root = Join-Path $env:RUNNER_TEMP 'win-bash'
+          $url = 'https://downloads.sourceforge.net/project/win-bash/shell-complete/latest/shell.w32-ix86.zip'
+          curl.exe --fail --location --retry 3 --max-time 60 --output $bundle $url
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the published win-bash archive' }
+          $expected = 'dfc7f9ff287592b03ce236c0d056eaaae178f33a691385320c176b2a8306faf3'
+          if ((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash -ne $expected) {
+            throw 'The win-bash archive did not match the published SHA-256'
+          }
+          Expand-Archive -LiteralPath $bundle -DestinationPath $root
+          $shells = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter 'bash.exe')
+          if ($shells.Count -ne 1) { throw 'Expected one win-bash executable in the archive' }
+          $shell = $shells[0]
+          $shellHash = (Get-FileHash -LiteralPath $shell.FullName -Algorithm SHA256).Hash
+          Write-Output "win-bash executable SHA-256 $shellHash ($($shell.Length) bytes)"
+          $output = & $shell.FullName -c 'echo "$BASH_VERSION"; echo win-bash-ready; exit 7'
+          if ($LASTEXITCODE -ne 7 -or $output -notcontains 'win-bash-ready') {
+            throw 'The win-bash interpreter did not execute its command and propagate the exit status'
+          }
+          $output
+          exit 0
 
   result:
     name: CI result

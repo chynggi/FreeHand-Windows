@@ -37,3 +37,6 @@
   실행해 창을 여는 대신 배포판에 필요한 환경을 설정하고 Windows CI에서 실제 작업 경로를 검사한다.
 - win-bash의 문법과 실행 플래그는 최신 Git Bash에서 역으로 추론할 수 없다. 실제 바이너리 테스트를 통과한
   실행 경로를 기본 후보로 등록한다. 취소와 백그라운드 인계는 CLI 종료 코드 검사와 별도로 확인한다.
+
+Windows CI verifies the win-bash 1.1 archive against its published SHA-256, then checks the executable's command and
+exit status. The CI log records the executable hash and size for identification in the Windows resolver.
