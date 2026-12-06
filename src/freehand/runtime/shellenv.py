@@ -15,6 +15,34 @@ CORE_ENV = {"HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "T
 DEFAULT_ENV_EXCLUDES = ("*KEY*", "*SECRET*", "*TOKEN*")
 
 
+def _windows_git_roots(env: Mapping[str, str]) -> list[Path]:
+    roots = []
+    for entry in env.get("PATH", "").split(os.pathsep):
+        folder = Path(entry.strip().strip('"'))
+        if not folder.is_absolute() or not (folder / "git.exe").is_file():
+            continue
+        if folder.name.lower() in {"cmd", "bin"}:
+            root = folder.parent
+            if folder.name.lower() == "bin" and root.name.lower() in {"mingw64", "mingw32"}:
+                root = root.parent
+            roots.append(root)
+    for key in ("PROGRAMW6432", "PROGRAMFILES", "PROGRAMFILES(X86)"):
+        if env.get(key):
+            roots.append(Path(env[key]) / "Git")
+    if env.get("LOCALAPPDATA"):
+        roots.append(Path(env["LOCALAPPDATA"]) / "Programs/Git")
+    return [root for root in dict.fromkeys(roots) if root.is_absolute()]
+
+
+def find_windows_git(env: Mapping[str, str]) -> str | None:
+    """Find installed Git for workspace inspection without an implicit current-directory search."""
+    for root in _windows_git_roots({key.upper(): value for key, value in env.items()}):
+        git = root / "cmd/git.exe"
+        if git.is_file():
+            return str(git)
+    return None
+
+
 def resolve_windows_bash(env: Mapping[str, str]) -> str:
     """Resolve the Git for Windows console wrapper, independently of the child environment."""
     env = {key.upper(): value for key, value in env.items()}
@@ -30,22 +58,9 @@ def resolve_windows_bash(env: Mapping[str, str]) -> str:
         raise RuntimeError("Set FREEHAND_BASH to the absolute path of a Windows Bash executable (for example, "
                            r"C:\Program Files\Git\bin\bash.exe).")
 
-    roots = []
-    for entry in env.get("PATH", "").split(os.pathsep):
-        folder = Path(entry.strip().strip('"'))
-        if not folder.is_absolute() or not (folder / "git.exe").is_file():
-            continue
-        if folder.name.lower() in {"cmd", "bin"}:
-            root = folder.parent
-            if folder.name.lower() == "bin" and root.name.lower() in {"mingw64", "mingw32"}:
-                root = root.parent
-            roots.append(root)
-    roots.extend(Path(env[key]) / "Git" for key in ("PROGRAMW6432", "PROGRAMFILES", "PROGRAMFILES(X86)") if env.get(key))
-    if env.get("LOCALAPPDATA"):
-        roots.append(Path(env["LOCALAPPDATA"]) / "Programs/Git")
-    for root in dict.fromkeys(roots):
+    for root in _windows_git_roots(env):
         bash = root / "bin/bash.exe"
-        if root.is_absolute() and bash.is_file() and (root / "usr/bin/bash.exe").is_file():
+        if bash.is_file() and (root / "usr/bin/bash.exe").is_file():
             return str(bash)
     raise RuntimeError("Git Bash not found. Install Git for Windows or set FREEHAND_BASH to the absolute path "
                        "of bash.exe.")

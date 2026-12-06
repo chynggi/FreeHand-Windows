@@ -559,10 +559,19 @@ def _headless_error(message: str, *, as_json: bool) -> int:
     return 2
 
 
-def _windows_auth_hint(cfg: dict[str, Any]) -> str:
-    key = cfg.get("api_key_env") or providers.get(str(cfg.get("provider") or providers.RESPONSES)).api_key_env
-    return (f"Set {key} in the environment for this provider or configure an API-compatible endpoint "
-            "using --api-base and --model.")
+def _windows_auth_hint(cfg: dict[str, Any], problem: str) -> str:
+    provider = str(cfg.get("provider") or providers.RESPONSES)
+    alternative = " For a compatible endpoint, use --provider openai-chat with --api-base and --model."
+    if provider == providers.COPILOT:
+        from freehand.runtime import copilot
+
+        if problem == copilot.INSTALL:
+            return ('Install Copilot support with Python 3.11+ from this checkout using '
+                    'python -m pip install ".[copilot]".' + alternative)
+    if cfg.get("auth") == "google":
+        return problem + alternative
+    key = cfg.get("api_key_env") or providers.get(provider).api_key_env
+    return f"Set {key} in the environment for this provider." + alternative
 
 
 def _windows_utf8(stream: Any) -> None:
@@ -624,7 +633,7 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
             shutil.rmtree(d, ignore_errors=True)
             shutil.rmtree(calltrace.trace_dir(d), ignore_errors=True)
             if sys.platform == "win32":
-                problem = "Credentials are not configured. " + _windows_auth_hint(agent.cfg)
+                problem = "Credentials are not configured. " + _windows_auth_hint(agent.cfg, problem)
             return _headless_error(problem, as_json=as_json)
         # a slash command that is a message (yours, a trusted project's, a skill, /init, /review) is sent as the
         # text it stands for, as the terminal sends it
@@ -1008,7 +1017,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     print(f"Freehand {__version__} doctor ({sys.platform}, Python {sys.version.split()[0]})")
     # 1. Git (needed for /undo snapshots and @file indexing)
-    git_bin = shutil.which("git")
+    git_bin = shellenv.find_windows_git(os.environ) if windows else shutil.which("git")
     if git_bin:
         ver = subprocess.run([git_bin, "--version"], capture_output=True, text=True, timeout=5).stdout.strip()
         row(True, "git", ver)
@@ -1026,8 +1035,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # 3. Credentials & private file permissions
     cfg = session.new_config(Path.cwd(), interactive=True)
     prob = session.credentials_problem(cfg)
-    hint = _windows_auth_hint(cfg) if windows else "not configured — run `freehand login` or set an API key"
-    row(None if windows and prob else prob is None, "credentials", "configured" if prob is None else hint)
+    if prob is None:
+        row(True, "credentials", "configured")
+    elif windows:
+        row(None, "credentials", _windows_auth_hint(cfg, prob))
+    else:
+        row(False, "credentials", "not configured — run `freehand login` or set an API key")
     home = auth.home()
     for fname in ("auth.json", "web.json"):
         fp = home / fname
@@ -1343,7 +1356,8 @@ def main(argv: list[str] | None = None) -> int:
         if any(hooks.configured(event) for event in hooks.EVENTS):
             return _headless_error("Native Windows cannot run a session with configured hooks.", as_json=args.json)
         if mcp.servers(settings):
-            return _headless_error("Native Windows cannot run a session with configured MCP servers.", as_json=args.json)
+            return _headless_error("Native Windows cannot run a session with configured MCP servers.",
+                                   as_json=args.json)
     if args.command:
         return int(args.func(args))
     cwd = Path.cwd()

@@ -53,7 +53,8 @@ a local Chat Completions endpoint and the model it serves, use the following com
 
 ```powershell
 python -m freehand -p "Summarize this directory"
-python -m freehand -p "Summarize this directory" --provider openai-chat --api-base http://127.0.0.1:8080/v1 --model local
+python -m freehand -p "Summarize this directory" --provider openai-chat `
+    --api-base http://127.0.0.1:8080/v1 --model local
 ```
 
 Redirected standard input and output use UTF-8. In Windows PowerShell 5.1, set `$OutputEncoding` when sending

@@ -1564,8 +1564,14 @@ class Agent:
             finally:
                 with self._cancel_lock:
                     self._proc = None
+                    cancelled = self._cancel.is_set()
                 if windows and p is not None:
-                    p.close()
+                    try:
+                        # A concurrent cancel may have recorded its intent without reaching the Job yet.
+                        if cancelled:
+                            self._stop_bash(p)
+                    finally:
+                        p.close()
         self._check_cancel()                   # cancel() killed it: the turn ends, the output is not shown to the model
         dur = now() - t1
         if self.post_bash_hook:

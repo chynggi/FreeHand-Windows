@@ -112,6 +112,8 @@ class WindowsBashProcess:
 
 def start_bash(argv: list[str], *, cwd: str, env: Mapping[str, str], output: BinaryIO) -> WindowsBashProcess:
     """Pass only the command's standard handles and place it in the job before any Bash code runs."""
+    if any("\0" in value for value in (*argv, cwd)):
+        raise ValueError("Git Bash arguments and working directory cannot contain NUL")
     job = _create_job(None, None)
     _check(job, "Could not create Git Bash job")
     info = _ProcessInfo()
