@@ -8,6 +8,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 
 import pytest
 
@@ -341,8 +343,8 @@ def test_windows_cli_headless(tmp_path, cli_env, mode):
 
 @pytest.mark.parametrize(("case", "expected"), [
     ("missing", "Git Bash not found"), ("invalid", "FREEHAND_BASH"), ("mcp", "MCP"),
-    ("resume", "new session"), ("continue", "new session"), ("fork", "new session"),
-    ("bare", "freehand -p"), ("web", "freehand -p"),
+    ("fork", "without --fork"),
+    ("bare", "freehand -p"), ("update", "freehand -p"),
 ])
 def test_windows_cli_preflight(tmp_path, cli_env, case, expected):
     model = FakeResponses([])
@@ -356,10 +358,10 @@ def test_windows_cli_preflight(tmp_path, cli_env, case, expected):
             cli_env["FREEHAND_BASH"] = "bash.exe"
         elif case == "mcp":
             settings["mcp_servers"] = {"example": {"command": "fake"}}
-        elif case in {"resume", "continue", "fork"}:
+        elif case == "fork":
             args.append("--" + case)
-        elif case in {"bare", "web"}:
-            args = ["web"] if case == "web" else []
+        elif case in {"bare", "update"}:
+            args = ["update"] if case == "update" else []
         cli_settings(cli_env, **settings)
         result = cli_run(tmp_path, cli_env, *args)
         assert result.returncode == 2 and expected in result.stderr.decode("utf-8")
@@ -498,6 +500,132 @@ def test_windows_user_shell_streams_and_can_be_cancelled(tmp_path, bash, monkeyp
         code, output = result.result(timeout=5)
     assert code != 0 and output == "실시간 stderr"
     assert inputs.run_shell("exit 7", tmp_path) == (7, "")
+
+
+def test_windows_foreground_web_starts_real_turns(tmp_path, cli_env):
+    task = "touch ready; sleep 30; touch should-not-exist"
+    model = FakeResponses([[call("bash", 1, command="printf native > web-marker")], [say("Done.")],
+                           [call("bash", 1, command=task)], [say("Recovered.")]])
+    web = None
+    try:
+        cli_settings(cli_env, api_base=model.url, model="fake", auth="none", next_question=False,
+                     session_titles="off")
+        web = subprocess.Popen([sys.executable, "-m", "freehand", "web", "--port", "0", "--json"],
+                               cwd=tmp_path, env=cli_env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        launch = []
+        read = threading.Thread(target=lambda: launch.append(web.stdout.readline()), daemon=True)
+        read.start()
+        read.join(10)
+        assert launch and launch[0], "the Windows Web server never announced its address"
+        url = urllib.parse.urlsplit(json.loads(launch[0])["url"])
+        assert url.hostname == "127.0.0.1"
+        token = urllib.parse.parse_qs(url.query)["token"][0]
+
+        def request(path, body=None):
+            data = json.dumps(body).encode() if body is not None else None
+            headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+            req = urllib.request.Request(f"http://{url.netloc}{path}", data=data, headers=headers)
+            with urllib.request.urlopen(req, timeout=5) as reply:
+                return json.load(reply)
+
+        def idle(at):
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                state = request(at)
+                if not state["state"]["busy"]:
+                    return state
+                time.sleep(0.05)
+            pytest.fail("the Windows Web session did not become idle")
+
+        sid = request("/api/sessions", {"project": None})["id"]
+        at = f"/api/sessions/{sid}"
+        assert request(at + "/message", {"text": "Create a file."})["result"] == "started"
+        state = idle(at)
+        cwd = Path(state["state"]["cwd"])
+        assert (cwd / "web-marker").read_text() == "native"
+        assert any(item.get("text") == "Done." for item in state["history"])
+        assert request(at + "/shell", {"command": "printf user", "share": False})["output"] == "user"
+        assert request(at + "/message", {"text": "Wait for me."})["result"] == "started"
+        await_file(cwd / "ready")
+        request(at + "/interrupt", {})
+        idle(at)
+        assert request(at + "/message", {"text": "Carry on."})["result"] == "started"
+        assert any(item.get("text") == "Recovered." for item in idle(at)["history"])
+        assert not (cwd / "should-not-exist").exists()
+    finally:
+        if web:
+            web.terminate()
+            web.communicate(timeout=8)
+        model.close()
+
+
+def test_windows_native_console_runs_and_resumes_a_session(tmp_path, cli_env):
+    model = FakeResponses([[say("First reply.")], [say("Resumed reply.")]])
+    try:
+        cli_settings(cli_env, api_base=model.url, model="fake", auth="none", session_titles="off",
+                     projects={str(tmp_path.resolve()): "trusted"})
+        child = Path(__file__).with_name("windows_console_child.py")
+        startup = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE)
+        run = subprocess.run([sys.executable, str(child)], cwd=tmp_path, env=cli_env, capture_output=True,
+                             startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=55)
+        error_log = tmp_path / "cli-error.log"
+        detail = error_log.read_bytes().decode("utf-8", "replace")[-1400:] if error_log.exists() else ""
+        assert run.returncode == 0, (run.stderr.decode("utf-8", "replace"), detail)
+        assert len(model.requests) == 2 and "First reply." in str(model.requests[1]["input"])
+    finally:
+        model.close()
+
+
+def test_windows_headless_resume_respects_another_process_lock(tmp_path, cli_env):
+    from freehand.runtime import filelock
+
+    model = FakeResponses([[say("First reply.")], [say("Second reply.")], [say("Continued.")]])
+    try:
+        cli_settings(cli_env, api_base=model.url, model="fake", auth="none")
+        assert cli_run(tmp_path, cli_env, "-p", "First prompt.").returncode == 0
+        sessions = Path(cli_env["FREEHAND_HOME"]) / "sessions"
+        root, = [item for item in sessions.iterdir() if item.is_dir()]
+        with filelock.hold(filelock.session_lock_path(root)):
+            busy = cli_run(tmp_path, cli_env, "--resume", root.name, "--json", "-p", "Wait.")
+            assert busy.returncode == 2 and b"already running" in busy.stderr
+            assert json.loads(busy.stdout.splitlines()[-1])["status"] == "error"
+            assert len(model.requests) == 1
+        resume = cli_run(tmp_path, cli_env, "--resume", root.name, "-p", "Second prompt.")
+        assert resume.returncode == 0 and b"Second reply." in resume.stdout
+        cont = cli_run(tmp_path, cli_env, "--continue", "-p", "Third prompt.")
+        assert cont.returncode == 0 and b"Continued." in cont.stdout
+        assert [item for item in sessions.iterdir() if item.is_dir()] == [root]
+        assert "Second reply." in str(model.requests[2]["input"])
+    finally:
+        model.close()
+
+
+def test_windows_background_web_is_reused_by_concurrent_launches(tmp_path, cli_env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from freehand import daemon
+
+    state_file = Path(cli_env["FREEHAND_HOME"]) / "web.json"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        launches = [pool.submit(cli_run, tmp_path, cli_env, "web", "--background") for _ in range(2)]
+        results = [item.result(timeout=22) for item in launches]
+    try:
+        assert all(item.returncode == 0 for item in results), "a Windows Web launcher failed"
+        addresses = [json.loads(item.stdout) for item in results]
+        if addresses[0]["url"] != addresses[1]["url"]:
+            pytest.fail("the launchers started different Web servers")
+        assert sorted(item["reused"] for item in addresses) == [False, True]
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        if daemon.ping(state) is None:
+            pytest.fail("the Windows Web server did not answer")
+    finally:
+        if state_file.is_file():
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            daemon._call(state, "/api/shutdown", {})
+    deadline = time.monotonic() + 8
+    while state_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not state_file.exists()
 
 
 @pytest.mark.parametrize("shell", ["cmd", "powershell", "pwsh", "bash"])

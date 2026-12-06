@@ -1339,25 +1339,29 @@ def main(argv: list[str] | None = None) -> int:
     if first is not None and args.task is not None:
         parser.error(f"give the task once: after -p, or as {first!r} without -p")
     if windows:
-        if args.command != "doctor" and (args.command or args.task is None):
-            return _headless_error("Native Windows supports `freehand doctor` and `freehand -p TASK`.\n"
-                                   "For interactive sessions and other commands, use Freehand in WSL2. "
-                                   "Install WSL2 with `wsl --install`.", as_json=False)
-        if args.task is not None and (args.cont or args.resume is not None or args.fork):
-            return _headless_error("Native Windows requires a new session with `freehand -p TASK`.", as_json=args.json)
+        if args.command is None and args.task is None and not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return _headless_error('Start a native Windows interactive session in a terminal, or use '
+                                   '`freehand -p TASK` for scripts. WSL2 is also available via `wsl --install`.',
+                                   as_json=False)
+        if args.command not in {None, "doctor", "web", "status", "login", "logout"}:
+            return _headless_error("Use WSL2 for this command (`wsl --install`). Native Windows supports the terminal, "
+                                   "`freehand -p TASK`, and `freehand web`.", as_json=False)
+        if args.task is not None and args.fork:
+            return _headless_error("Run a headless Windows session without --fork.", as_json=args.json)
     from freehand import session
     try:
         # The browser's recovery panel must open even with a broken config.
         settings = session.read_settings() if args.command != "web" else {}
     except session.SettingsError as exc:             # going on would mean the defaults, and writing over the file
         return _headless_error(str(exc), as_json=windows and args.task is not None and args.json)
-    if windows and args.command is None:
-        from freehand import mcp
-
+    if windows and args.command in {None, "web"}:
         try:
             shellenv.resolve_windows_bash(os.environ)
         except RuntimeError as exc:
             return _headless_error(str(exc), as_json=args.json)
+    if windows and args.command is None:
+        from freehand import mcp
+
         if mcp.servers(settings):
             return _headless_error("Native Windows cannot run a session with configured MCP servers.",
                                    as_json=args.json)

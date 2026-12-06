@@ -3204,6 +3204,7 @@ def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, m
     as its next message (*overrides*: the model and effort for this run) and ends when the model replies."""
     agent = Agent(session_dir)
     agent.log_to_stderr = False
+    agent.load_config()
     workdir = Path(agent.cfg.get("workdir") or Path.cwd())
     hooks.attach(agent, session_dir, workdir)
     renderer: Any = (JsonEvents(json_out) if json_out is not None else
@@ -3232,11 +3233,20 @@ def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, m
             message = usercommands.expand(workdir, message, project=trusted, taken=COMMANDS) or message
             status, summary = agent.submit(message)       # leaves the session idle, for the next message
             rc = 1 if status in ("error", "stopped_usage_limit") else 0
+    except SessionBusy as exc:
+        console.print(Text(str(exc)))
+        if json_out is not None:
+            renderer.emit({"type": "result", "status": "error", "summary": str(exc), "session": str(session_dir)})
+        return 2, ""
     except KeyboardInterrupt:
         renderer.settle(finished=False)
         renderer.close_line()
-        agent.interrupted()
-        agent.finish("interrupted", "interrupted by the user")
+        try:
+            with agent._session_lock():
+                agent.interrupted()
+                agent.finish("interrupted", "interrupted by the user")
+        except (SessionBusy, FileNotFoundError):
+            pass  # Another process may already own or have removed this session.
         return 130, ""
     renderer.settle()
     renderer.close_line()

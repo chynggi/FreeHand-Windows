@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 try:                                   # imported as freehand.runtime.agent
+    from . import atomicfile as _atomicfile
     from . import auth as _auth
     from . import filelock as _filelock
     from . import providers as _providers
@@ -55,6 +56,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import calltrace as _trace
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import atomicfile as _atomicfile  # noqa: E402
     import auth as _auth  # noqa: E402
     import filelock as _filelock  # noqa: E402
     import providers as _providers  # noqa: E402
@@ -342,9 +344,7 @@ def read_json(path: Path, default: Any) -> Any:
 
 def write_json(path: Path, data: Any) -> bytes:
     raw = (json.dumps(data, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_bytes(raw)
-    os.replace(tmp, path)
+    _atomicfile.write_bytes(path, raw)
     return raw
 
 

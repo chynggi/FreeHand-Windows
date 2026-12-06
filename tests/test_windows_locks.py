@@ -177,3 +177,20 @@ def test_auth_write_is_private_before_and_after_replacement(tmp_path, monkeypatc
     store.save({"active": None, "accounts": {}})
     assert seen == [True]
     permissions(store.path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows reader can deny file replacement")
+def test_session_state_is_replaced_after_a_transient_open_reader(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+    from freehand.runtime.agent import write_json
+
+    target = tmp_path / "meta.json"
+    target.write_text('{"status":"running"}', encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with target.open("rb") as reader:
+            result = pool.submit(write_json, target, {"status": "idle"})
+            with pytest.raises(TimeoutError):
+                result.result(timeout=0.15)
+            assert json.load(reader)["status"] == "running"
+        result.result(timeout=4)
+    assert json.loads(target.read_text(encoding="utf-8"))["status"] == "idle"

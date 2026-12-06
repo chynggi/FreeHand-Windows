@@ -70,9 +70,13 @@ try {
 }
 ```
 
-Native Windows support covers fresh `-p` sessions and `doctor`. Use a separate `FREEHAND_HOME` if your usual profile
-configures hooks or MCP servers. Interactive sessions, session resume, `freehand login`, Web, and Desktop are
-available through their respective supported macOS and Linux paths.
+Run `python -m freehand` from a terminal for an interactive session. Add `--resume SESSION_ID` to reopen a session
+or use `--continue -p TASK` to send another message from a script.
+Use `python -m freehand login` to sign in or save an API key. `python -m freehand web` opens the local browser
+interface, and `python -m freehand web --background` starts or reuses its background server.
+
+On Windows, `!command` and configured hooks use Git Bash. Use a separate `FREEHAND_HOME` if your profile configures
+MCP servers. The Web interface's integrated terminal is available when running Freehand in WSL2.
 
 ## Providers
 

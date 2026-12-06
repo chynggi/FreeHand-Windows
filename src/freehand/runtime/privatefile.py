@@ -5,6 +5,11 @@ import os
 from pathlib import Path
 import uuid
 
+if __package__:
+    from . import atomicfile
+else:
+    import atomicfile
+
 if os.name == "nt":
     import _winapi
     import ctypes as ct
@@ -95,6 +100,6 @@ def write_private(path: Path, text: str) -> None:
             file.write(text)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(temporary, path)
+        atomicfile.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)

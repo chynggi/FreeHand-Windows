@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from freehand import modelmetadata
-from freehand.runtime import auth, filelock, providers, shellenv
+from freehand.runtime import atomicfile, auth, filelock, providers, shellenv
 from freehand.runtime.agent import DEFAULT_CONFIG, base_model
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
@@ -220,9 +220,8 @@ def _settings_lock() -> Iterator[None]:
 
 def _atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    raw = (json.dumps(data, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
+    atomicfile.write_bytes(path, raw)
 
 
 def write_settings(data: dict[str, Any]) -> None:
