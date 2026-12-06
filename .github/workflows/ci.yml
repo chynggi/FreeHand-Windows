@@ -268,7 +268,12 @@ jobs:
             throw 'The win-bash interpreter did not execute its command and propagate the exit status'
           }
           $output
-          exit 0
+          $env:FREEHAND_BASH = $shell.FullName
+          $env:FREEHAND_TEST_WIN_BASH = '1'
+          $selection = 'win_bash or windows_bash_timeout_or_cancel or ' +
+            'windows_integrated_terminal_close_reaps_native_children'
+          uv run --no-sync pytest -q tests/test_windows_headless.py -k $selection
+          exit $LASTEXITCODE
 
   result:
     name: CI result

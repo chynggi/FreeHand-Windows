@@ -104,6 +104,48 @@ exit 7"""
         model.close()
 
 
+def test_windows_win_bash_runs_after_msys2_with_its_own_flags(tmp_path, bash):
+    if os.environ.get("FREEHAND_TEST_WIN_BASH") != "1":
+        pytest.skip("the win-bash CI leg sets FREEHAND_TEST_WIN_BASH")
+    win_bash = Path(bash)
+    custom = tmp_path / "standalone MSYS2"
+    msys2 = custom / "usr/bin/bash.exe"
+    msys2.parent.mkdir(parents=True)
+    for file in (msys2, msys2.with_name("msys-2.0.dll"), custom / "msys2_shell.cmd"):
+        file.touch()
+    git = git_install(tmp_path / "Program Files/Git")
+    env = {"PATH": os.pathsep.join((str(win_bash.parent), str(msys2.parent))),
+           "ProgramFiles": str(git.parents[2])}
+    assert shellenv.resolve_windows_bash(env) == str(git)
+    git.unlink()
+    assert shellenv.resolve_windows_bash(env) == str(msys2)
+    msys2.unlink()
+    assert shellenv.resolve_windows_bash(env) == str(win_bash)
+    assert shellenv.windows_bash_command(bash) == [bash, "-i"]
+    assert shellenv.windows_bash_command(bash, "echo ready") == [bash, "-c", "echo ready"]
+
+
+def test_windows_win_bash_executes_a_cli_model_tool_and_native_command(tmp_path, cli_env):
+    if os.environ.get("FREEHAND_TEST_WIN_BASH") != "1":
+        pytest.skip("the win-bash CI leg sets FREEHAND_TEST_WIN_BASH")
+    work = tmp_path / "작업 폴더 with spaces"
+    work.mkdir()
+    script = "from pathlib import Path; Path('native marker.txt').write_text('from native')"
+    native = f"{shlex.quote(Path(sys.executable).as_posix())} -c {shlex.quote(script)}"
+    command = f"echo legacy > 'shell marker.txt'\n{native}\necho stderr marker >&2\nexit 7"
+    model = FakeResponses([[call("bash", 1, command=command)], [say("done")]])
+    try:
+        cli_settings(cli_env, api_base=model.url, model="fake", auth="none")
+        result = cli_run(work, cli_env, "-p", "Run the win-bash command")
+        assert result.returncode == 0
+        assert (work / "shell marker.txt").read_text(encoding="utf-8").strip() == "legacy"
+        assert (work / "native marker.txt").read_text(encoding="utf-8") == "from native"
+        tool = next(item["output"] for item in model.requests[1]["input"] if item.get("type") == "function_call_output")
+        assert "stderr marker" in tool and "[exit 7" in tool
+    finally:
+        model.close()
+
+
 @pytest.fixture
 def bash():
     return shellenv.resolve_windows_bash(os.environ)

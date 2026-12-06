@@ -6,6 +6,7 @@ for people who ask for that, so the model does not see them in a command's outpu
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
 from pathlib import Path
 from typing import Any, Mapping
@@ -51,26 +52,42 @@ def git_command(*args: str) -> list[str]:
     return [executable, *args]
 
 
+def _is_win_bash(path: Path) -> bool:
+    # Fingerprint of bash.exe in the upstream shell.w32-ix86.zip 1.1 distribution, tested in Windows CI.
+    try:
+        if path.stat().st_size != 3313496:
+            return False
+        return hashlib.sha256(path.read_bytes()).hexdigest() == (
+            "60879046e2ff4061cdb612caf371b6bcb99e0966756d59f1e4a588def5dcb7f9")
+    except OSError:
+        return False
+
+
 def _is_msys2_bash(path: Path) -> bool:
     root = path.parent.parent.parent
     return (path == root / "usr/bin/bash.exe" and (root / "msys2_shell.cmd").is_file()
             and (path.parent / "msys-2.0.dll").is_file())
 
 
-def _msys2_bash_candidates(env: Mapping[str, str]) -> list[Path]:
-    candidates = []
-    for entry in env.get("PATH", "").split(os.pathsep):
-        folder = Path(entry.strip().strip('"'))
-        if folder.is_absolute():
-            candidates.append(folder / "bash.exe")
-    if env.get("SYSTEMDRIVE"):
-        candidates.append(Path(env["SYSTEMDRIVE"] + r"\msys64\usr\bin\bash.exe"))
-    return list(dict.fromkeys(candidates))
+def _bash_candidates_on_path(env: Mapping[str, str]) -> list[Path]:
+    folders = (Path(entry.strip().strip('"')) for entry in env.get("PATH", "").split(os.pathsep))
+    return list(dict.fromkeys(folder / "bash.exe" for folder in folders if folder.is_absolute()))
+
+
+def windows_bash_command(shell: str, command: str | None = None) -> list[str]:
+    if _is_win_bash(Path(shell)):
+        return [shell, "-i"] if command is None else [shell, "-c", command]
+    return [shell, "--login", "-i"] if command is None else [shell, "-lc", command]
 
 
 def windows_bash_environment(shell: str, env: Mapping[str, str]) -> Mapping[str, str]:
-    """Initialize a standalone MSYS2 login without changing directory or discarding the user's PATH."""
-    if not _is_msys2_bash(Path(shell).resolve()):
+    """Supply the startup environment specific to the selected Windows Bash distribution."""
+    path = Path(shell).resolve()
+    if _is_win_bash(path):
+        inherited_path = next((value for key, value in env.items() if key.upper() == "PATH"), "")
+        return {**{key: value for key, value in env.items() if key.upper() != "PATH"},
+                "PATH": os.pathsep.join(filter(None, (str(path.parent), inherited_path)))}
+    if not _is_msys2_bash(path):
         return env
     settings = {"MSYSTEM": "MSYS", "CHERE_INVOKING": "1", "MSYS2_PATH_TYPE": "inherit"}
     return {**{key: value for key, value in env.items() if key.upper() not in settings}, **settings}
@@ -95,11 +112,18 @@ def resolve_windows_bash(env: Mapping[str, str]) -> str:
         bash = root / "bin/bash.exe"
         if bash.is_file() and (root / "usr/bin/bash.exe").is_file():
             return str(bash)
-    for bash in _msys2_bash_candidates(env):
+    candidates = _bash_candidates_on_path(env)
+    msys2_candidates = list(candidates)
+    if env.get("SYSTEMDRIVE"):
+        msys2_candidates.append(Path(env["SYSTEMDRIVE"] + r"\msys64\usr\bin\bash.exe"))
+    for bash in msys2_candidates:
         if bash.is_file() and _is_msys2_bash(bash.resolve()):
             return str(bash)
-    raise RuntimeError("Git Bash not found. Install Git for Windows or MSYS2, or set FREEHAND_BASH to the absolute "
-                       "path of bash.exe.")
+    for bash in candidates:
+        if bash.is_file() and _is_win_bash(bash):
+            return str(bash)
+    raise RuntimeError("Git Bash not found. Install Git for Windows or MSYS2, add win-bash to PATH, or set "
+                       "FREEHAND_BASH to the absolute path of bash.exe.")
 
 
 def filter_env(env: dict[str, str], env_policy: dict[str, Any] | None = None) -> dict[str, str]:

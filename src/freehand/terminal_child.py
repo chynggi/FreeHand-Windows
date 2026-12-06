@@ -12,6 +12,8 @@ def main() -> None:
         from ctypes import wintypes as wt
         import subprocess
 
+        from freehand.runtime import shellenv
+
         # Open the attached console explicitly when the server itself started with redirected standard I/O.
         handler = ct.WINFUNCTYPE(wt.BOOL, wt.DWORD)
         keep_running = handler(lambda event: event in (0, 1))
@@ -22,7 +24,8 @@ def main() -> None:
         if not set_handler(keep_running, True):
             raise ct.WinError()
         with open("CONIN$", "rb") as stdin, open("CONOUT$", "wb") as output:
-            raise SystemExit(subprocess.call([shell, "--login", "-i"], stdin=stdin, stdout=output, stderr=output))
+            argv = shellenv.windows_bash_command(shell)
+            raise SystemExit(subprocess.call(argv, stdin=stdin, stdout=output, stderr=output))
 
     import fcntl
     import termios

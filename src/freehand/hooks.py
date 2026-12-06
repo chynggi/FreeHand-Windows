@@ -86,7 +86,8 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
                     from freehand.runtime import winprocess
 
                     shell = shellenv.resolve_windows_bash(os.environ)
-                    proc = winprocess.start_bash([shell, "-lc", spec["command"]], cwd=str(workdir.resolve()),
+                    argv = shellenv.windows_bash_command(shell, spec["command"])
+                    proc = winprocess.start_bash(argv, cwd=str(workdir.resolve()),
                                                  env=shellenv.windows_bash_environment(shell, os.environ),
                                                  output=stdout, stdin=stdin, stderr=stderr)
                     try:

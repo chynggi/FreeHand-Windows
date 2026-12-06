@@ -1528,7 +1528,7 @@ class Agent:
         with open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
-            argv = [shell, "-lc", cmd]
+            argv = _shellenv.windows_bash_command(shell, cmd) if windows else [shell, "-lc", cmd]
             p = None
             killed = False
             try:

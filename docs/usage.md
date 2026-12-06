@@ -45,9 +45,10 @@ python -m freehand doctor
 
 Start `freehand` from Command Prompt, Windows PowerShell 5.1, PowerShell 7, or Git Bash. The agent uses Git Bash by
 default. Freehand searches for Git for Windows on `PATH` and in its standard install directories, then tries MSYS2
-on `PATH` and under the system drive's `msys64` directory. To choose a particular installation, set `FREEHAND_BASH`
-to the full path of Git for Windows' `bin\bash.exe` or MSYS2's `usr\bin\bash.exe`. Workspace Git operations use
-Git for Windows.
+on `PATH` and under the system drive's `msys64` directory. As a third choice, it recognizes the published win-bash
+1.1 distribution on `PATH` (the shell reports version 0.8.5). To choose an installation, set `FREEHAND_BASH` to
+the full path of its `bash.exe`. win-bash uses legacy Bash syntax and Windows drive-letter paths. Workspace Git
+operations use Git for Windows.
 
 Set `OPENAI_API_KEY` for the default provider, or set `ANTHROPIC_API_KEY` and select `--provider anthropic`.
 For an authenticated Chat Completions endpoint, set the variable passed to `--api-key-env`. For example, with

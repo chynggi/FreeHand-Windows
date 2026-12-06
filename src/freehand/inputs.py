@@ -290,7 +290,8 @@ def _windows_shell(command: str, cwd: Path, started: Any, chunks: list[bytes]) -
     with os.fdopen(read_fd, "rb") as reader:
         with os.fdopen(write_fd, "wb") as writer:
             env = shellenv.windows_bash_environment(shell, os.environ)
-            proc = winprocess.start_bash([shell, "-lc", command], cwd=str(cwd.resolve()), env=env, output=writer)
+            proc = winprocess.start_bash(shellenv.windows_bash_command(shell, command), cwd=str(cwd.resolve()),
+                                         env=env, output=writer)
         try:
             if started:
                 started(proc)
