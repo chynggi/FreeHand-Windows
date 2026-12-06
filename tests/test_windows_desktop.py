@@ -69,6 +69,7 @@ def test_installed_windows_desktop_runs_and_reuses_its_service(tmp_path):
         if daemon.ping(state) is None:
             pytest.fail("the bundled Web service stopped when Electron exited")
 
+        daemon._call(state, "/api/trust", {"cwd": str(work), "trusted": False})
         sid = daemon._call(state, "/api/sessions", {"cwd": str(work)})["id"]
         route = f"/api/sessions/{sid}"
         response = daemon._call(state, route + "/message", {"text": "Create a marker."})
