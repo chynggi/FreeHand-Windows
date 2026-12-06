@@ -53,6 +53,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import compaction as _compaction
     from . import progress as _progress
     from . import shellenv as _shellenv
+    from . import winshell as _winshell
     from . import calltrace as _trace
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -63,6 +64,7 @@ except ImportError:                    # run as a script (container mode): its o
     import compaction as _compaction  # noqa: E402
     import progress as _progress  # noqa: E402
     import shellenv as _shellenv  # noqa: E402
+    import winshell as _winshell  # noqa: E402
     import calltrace as _trace  # noqa: E402
 
 if os.name == "nt":
@@ -275,9 +277,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
 }
 
-def tool_specs(user: str = "root") -> list[dict[str, Any]]:
-    """The one tool, bash. Its description names the account commands run as (root in most task containers)."""
+COMMAND_TOOLS = ("bash", "powershell")
+
+
+def tool_specs(user: str = "root", command_shell: str = "bash") -> list[dict[str, Any]]:
+    """Describe the session's command tool and the account it runs as."""
     specs = _tool_specs(user)
+    if command_shell in _winshell.POWERSHELLS:
+        label = _winshell.POWERSHELLS[command_shell]
+        specs[0].update(name="powershell", description=(
+            f"Run a {label} command as {user} in the session working directory. Use PowerShell syntax, "
+            "including single-quoted literal strings and & to invoke a quoted executable path. Returns combined "
+            "stdout and stderr and the exit code. Use exit $LASTEXITCODE to pass through a native program's status. "
+            "The process tree is terminated on timeout_s."
+        ))
     params = specs[0]["parameters"]
     params["properties"]["description"] = {
         "type": "string",
@@ -366,7 +379,7 @@ def image_part(data: bytes) -> dict[str, Any] | None:
             "detail": "auto"}
 
 
-REQUIRED_ARGS = {"bash": ("command",)}
+REQUIRED_ARGS = {name: ("command",) for name in COMMAND_TOOLS}
 NO_RESULT = "[harness] this tool call has no result: the agent process stopped before it returned"
 # The APIs' answers to a tool call without a result (Messages, Responses, Chat Completions).
 UNPAIRED = re.compile(r"`tool_use` ids were found without `tool_result` blocks|No tool output found for function call|"
@@ -381,9 +394,9 @@ def invalid_arguments(name: str | None, args: Any) -> str | None:
     missing = [k for k in REQUIRED_ARGS.get(str(name), ()) if not isinstance(args.get(k), str)]
     if missing:
         return f"{name}: missing or invalid argument(s) {', '.join(missing)}; nothing was run. Received: {json.dumps(args)[:500]}"
-    t = args.get("timeout_s") if name == "bash" else None
+    t = args.get("timeout_s") if name in COMMAND_TOOLS else None
     if t is not None and not (isinstance(t, (int, float)) or (isinstance(t, str) and t.strip().isdigit())):
-        return "bash: timeout_s must be a number of seconds; nothing was run"
+        return f"{name}: timeout_s must be a number of seconds; nothing was run"
     return None
 
 
@@ -765,8 +778,16 @@ class Agent:
         self.provider: Any = _providers.get(None)
 
     @property
+    def command_shell(self) -> str:
+        return self.cfg.get("command_shell", "bash") if os.name == "nt" else "bash"
+
+    @property
+    def command_tool(self) -> str:
+        return "powershell" if self.command_shell in _winshell.POWERSHELLS else "bash"
+
+    @property
     def tools(self) -> list[dict[str, Any]]:
-        return tool_specs(self.user)
+        return tool_specs(self.user, self.command_shell)
 
     # ---- files -------------------------------------------------------------------------------------------------- #
     def log(self, msg: str) -> None:
@@ -904,6 +925,8 @@ class Agent:
             if not isinstance(data, dict):
                 raise ValueError("config.json must be a JSON object")
             _compaction.validate(data.get("compaction"))
+            if data.get("command_shell", "bash") not in ("bash", *_winshell.POWERSHELLS):
+                raise ValueError("unknown command_shell")
             if "progress_updates" in data and type(data["progress_updates"]) is not bool:
                 raise ValueError("progress_updates must be true or false")
         except Exception as exc:  # noqa: BLE001
@@ -924,6 +947,8 @@ class Agent:
         # the API whose format transcript.json is in.
         self.prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
                        .replace("{image_part}", self.provider.image_part))
+        if self.command_tool != "bash":
+            self.prompt = self.prompt.replace("Tool: bash.", f"Tool: {self.command_tool}.", 1)
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
 
@@ -1504,14 +1529,16 @@ class Agent:
         while gate is not None and not gate.wait(0.2):   # no command before the snapshot it could be undone to
             self._check_cancel()
         cmd = str(args.get("command") or "")
+        tool_name = self.command_tool
         raw_timeout = args.get("timeout_s") if args.get("timeout_s") is not None else (
             self.cfg.get("bash_timeout_s") or 120)
         try:
             timeout = int(float(raw_timeout))
         except (TypeError, ValueError):
-            return f"bash: timeout_s must be a number of seconds, got {json.dumps(raw_timeout)[:200]}; the command was not run"
+            return (f"{tool_name}: timeout_s must be a number of seconds, got {json.dumps(raw_timeout)[:200]}; "
+                    "the command was not run")
         if timeout < 1 or timeout > 86400:
-            return f"bash: timeout_s must be between 1 and 86400 seconds, got {timeout}; the command was not run"
+            return f"{tool_name}: timeout_s must be between 1 and 86400 seconds, got {timeout}; the command was not run"
         windows = os.name == "nt"
         cwd = self.cfg.get("workdir") or (os.getcwd() if windows else "/app")
         Path(cwd).mkdir(parents=True, exist_ok=True)
@@ -1521,20 +1548,29 @@ class Agent:
         if self.pre_bash_hook:
             blocked = self.pre_bash_hook(cmd)
             if blocked:
-                return f"bash: blocked by hook: {blocked}"
+                return f"{tool_name}: blocked by hook: {blocked}"
         t1 = now()
-        shell = (_shellenv.resolve_windows_bash(os.environ) if windows else
-                 shutil.which("bash") or shutil.which("sh") or "bash")
-        with open(outfile, "wb") as f:
+        with contextlib.ExitStack() as shell_args, open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
-            argv = _shellenv.windows_bash_command(shell, cmd) if windows else [shell, "-lc", cmd]
+            if tool_name == "powershell":
+                shell = _winshell.resolve_powershell(self.command_shell, os.environ)
+                argv = shell_args.enter_context(_winshell.powershell_command(shell, self.command_shell, cmd))
+            elif windows:
+                shell = _shellenv.resolve_windows_bash(os.environ)
+                argv = _shellenv.windows_bash_command(shell, cmd)
+            else:
+                argv = [shutil.which("bash") or shutil.which("sh") or "bash", "-lc", cmd]
             p = None
             killed = False
             try:
                 if windows:
-                    win_env = _shellenv.windows_bash_environment(shell, env)
-                    p = _winprocess.start_bash(argv, cwd=os.path.abspath(cwd), env=win_env, output=f)
+                    if tool_name == "powershell":
+                        p = _winprocess.start_native(argv, cwd=os.path.abspath(cwd), env=env, output=f,
+                                                     label=_winshell.POWERSHELLS[self.command_shell])
+                    else:
+                        win_env = _shellenv.windows_bash_environment(shell, env)
+                        p = _winprocess.start_bash(argv, cwd=os.path.abspath(cwd), env=win_env, output=f)
                 else:
                     p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
                                          stdin=subprocess.DEVNULL, start_new_session=True, env=env)
@@ -1592,7 +1628,8 @@ class Agent:
         prefix = f"$ {cmd}\n"
         text = text[len(prefix):] if text.startswith(prefix) else text
         self.meta["bash_calls"] += 1
-        self.journal("tool_result", tool="bash", exit_code=rc, killed=killed, duration_s=round(dur, 1), chars=len(text), output=str(outfile))
+        self.journal("tool_result", tool=tool_name, exit_code=rc, killed=killed, duration_s=round(dur, 1),
+                     chars=len(text), output=str(outfile))
         shown = truncate_middle(text, int(self.cfg.get("tool_output_max_chars") or 40000), str(outfile))
         tail = f"[killed after {timeout}s timeout]" if killed else f"[exit {rc}, {dur:.1f}s]"
         return (shown.rstrip("\n") + "\n" if shown.strip() else "") + tail
@@ -1854,10 +1891,10 @@ class Agent:
                 self.journal("tool_call", tool=name, args=json.dumps(args, ensure_ascii=False))   # whole: replay and traces need it
                 # output: where a bash command's output is being written, for a display to show it as it comes
                 self.observe("tool_start", name=name, args=args,
-                             output=str(self.out_path(k)) if name == "bash" and result is None else None)
+                             output=str(self.out_path(k)) if name == self.command_tool and result is None else None)
                 if result is None:
                     try:
-                        if name == "bash":
+                        if name == self.command_tool:
                             result = self.tool_bash(args, k)
                         else:
                             result = f"unknown tool {name}"

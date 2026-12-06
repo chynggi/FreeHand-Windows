@@ -153,6 +153,12 @@ def start_bash(argv: list[str], *, cwd: str, env: Mapping[str, str], output: Bin
         return _start(argv, cwd, env, streams=streams)
 
 
+def start_native(argv: list[str], *, cwd: str, env: Mapping[str, str], output: BinaryIO,
+                 label: str) -> WindowsBashProcess:
+    with open(os.devnull, "rb") as stdin:
+        return _start(argv, cwd, env, streams=(stdin, output), label=label)
+
+
 def start_stdio(argv: list[str], *, cwd: str, env: Mapping[str, str], stdin: BinaryIO, stdout: BinaryIO,
                 stderr: BinaryIO) -> WindowsBashProcess:
     """Start a native executable with separate streams in its own job and without a console."""

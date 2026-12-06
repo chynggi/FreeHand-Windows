@@ -50,6 +50,11 @@ on `PATH` and under the system drive's `msys64` directory. As a third choice, it
 the full path of its `bash.exe`. win-bash uses legacy Bash syntax and Windows drive-letter paths. Workspace Git
 operations use Git for Windows.
 
+To start a session using a native PowerShell command tool, pass `--command-shell pwsh` for PowerShell 7 or
+`--command-shell powershell` for Windows PowerShell 5.1. This choice is saved in the session and used on resume.
+Set `"command_shell": "pwsh"` or `"command_shell": "powershell"` in your Freehand settings to select it for
+new sessions, including from the Web interface.
+
 Set `OPENAI_API_KEY` for the default provider, or set `ANTHROPIC_API_KEY` and select `--provider anthropic`.
 For an authenticated Chat Completions endpoint, set the variable passed to `--api-key-env`. For example, with
 a local Chat Completions endpoint and the model it serves, use the following commands.

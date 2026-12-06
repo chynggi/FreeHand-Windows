@@ -41,7 +41,7 @@ INTERACTIVE_NOTE = ("\nThis is an interactive session with a person. A reply wit
 USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env", "bash_timeout_s", "request_extra",
                  "shell_environment_policy", "retry_budget_s", "request_max_retries", "stream_max_retries",
                  "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction", "progress_updates",
-                 "next_question",
+                 "next_question", "command_shell",
                  "context_window", "max_output_tokens", "model_options", "service_tier")
 RETRY_BUDGET_S = None
 PROVIDER_SETTINGS = ("model", "api_base", "auth", "api_key_env", "request_extra", "context_window",
@@ -1026,7 +1026,7 @@ def skills(cwd: Path, project: bool = True) -> list[dict[str, str]]:
     return list(found.values())
 
 
-def context_block(cwd: Path, max_chars: int = 40000, project: bool = True) -> str:
+def context_block(cwd: Path, max_chars: int = 40000, project: bool = True, command_shell: str = "bash") -> str:
     """Environment and instructions, sent once at the start of a session as part of the first message: the person's
     own AGENTS.md, the project's, where the skills are, and which MCP servers there are. *project* is False in a
     folder the person does not trust, whose AGENTS.md and skills are then left out.
@@ -1047,11 +1047,11 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True) -> st
     from freehand import mcp
     names = list(mcp.servers(load_settings()))
     if names:
-        parts.append(mcp.note(names, own_command() + " mcp"))
+        parts.append(mcp.note(names, own_command(command_shell) + " mcp", command_shell))
     return "<context>\n" + "\n".join(parts) + "\n</context>\n\n"
 
 
-def own_command() -> str:
+def own_command(command_shell: str = "bash") -> str:
     """How a command the model runs reaches this Freehand: `freehand` when that name on PATH is this installation,
     else this interpreter (a source checkout, or a PATH without the installation's directory)."""
     import shlex
@@ -1060,4 +1060,8 @@ def own_command() -> str:
     found = shutil.which("freehand")
     if found and Path(found).resolve().parent == Path(sys.executable).parent:
         return "freehand"
+    if command_shell in {"pwsh", "powershell"}:
+        from freehand.runtime.winshell import quote_powershell
+
+        return f"& {quote_powershell(sys.executable)} -m freehand"
     return f"{shlex.quote(sys.executable)} -m freehand"

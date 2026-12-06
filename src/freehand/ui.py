@@ -42,7 +42,7 @@ from rich.text import Text
 from freehand import (__version__, brand, cli, connections, export, hooks, inputs, meter, session, style, tui,
                       usercommands)
 from freehand.runtime import auth, providers
-from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_mime, image_part, plan_signs
+from freehand.runtime.agent import COMMAND_TOOLS, Agent, Cancelled, SessionBusy, image_mime, image_part, plan_signs
 from freehand.snapshots import SnapshotError, Snapshots
 from freehand.terminal_theme import TerminalTheme
 
@@ -940,7 +940,7 @@ class Renderer:
     def header_parts(self, name: str, args: dict[str, Any], room: int) -> list[tuple[str, str]]:
         """A tool call as (style, text) pieces that fit in *room* cells: $ and the command (its first line, cut
         where the room ends), or the tool's name and arguments."""
-        if name == "bash":
+        if name in COMMAND_TOOLS:
             lines = str(args.get("command", "")).strip().splitlines() or [""]
             notes = []
             if len(lines) > 1:
@@ -973,7 +973,7 @@ class Renderer:
     def tool_start(self, name: str, args: dict[str, Any]) -> None:
         self.close_line()
         self.tool, self.phase, self.phase_t0 = (name, args), "tool", time.time()
-        if self.live and name == "bash":
+        if self.live and name in COMMAND_TOOLS:
             g = self.group
             if g is None:
                 self.gap("tool")
@@ -989,14 +989,14 @@ class Renderer:
             return
         self.gap("tool")
         self.c.print(Deferred(lambda: self.header(name, args)))
-        if name == "bash":
+        if name in COMMAND_TOOLS:
             self.spinner.start("running")
 
     def tool_end(self, name: str, args: dict[str, Any], result: str) -> None:
         self.spinner.stop()
         self.tool, self.phase, self.phase_t0 = None, "thinking", time.time()
         self.tool_file, self.heard = None, True
-        if name == "bash" and self.live and self.group:
+        if name in COMMAND_TOOLS and self.live and self.group:
             g = self.group
             running = [c for c in g.calls if c["result"] is None]
             if running:
@@ -1005,7 +1005,7 @@ class Renderer:
             self.last_output = (Deferred(lambda: self.header(name, args, Text(status, style="dim" if ok else "err"))),
                                 result)
             g.block.changed()
-        elif name == "bash":
+        elif name in COMMAND_TOOLS:
             body, ok, status = bash_parts(result)
             head = Deferred(lambda: self.header(name, args, Text(status, style="dim" if ok else "err")))
             if self.live:
@@ -1952,7 +1952,8 @@ class Interactive:
             export.store_image(self.dir, data)
             parts.append(image_part(data))
         if self.fresh:
-            text = session.context_block(self.cwd, project=self.trusted()) + text
+            text = session.context_block(self.cwd, project=self.trusted(),
+                                         command_shell=self.agent.command_shell) + text
             self.fresh = False
         t0 = time.time()
         try:

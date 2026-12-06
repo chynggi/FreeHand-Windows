@@ -552,8 +552,13 @@ def result_text(result: dict[str, Any], save_dir: Path | None = None) -> str:
     return "\n".join(out)
 
 
-def note(names: list[str], command: str) -> str:
-    """What a session's first message says about the servers: their names, and how bash reaches them."""
+def note(names: list[str], command: str, command_shell: str = "bash") -> str:
+    """Show configured server names and how to reach them from the session's shell."""
+    if command_shell in {"pwsh", "powershell"}:
+        return ("<mcp_servers>\nMCP servers the person has set up, reached from PowerShell: "
+                f"{command} tools <server> lists tools and {command} tools <server> <tool> shows its schema. "
+                f"Pipe a JSON object as UTF-8 to {command} call <server> <tool> - to call it.\n"
+                + "\n".join(f"- {name}" for name in names) + "\n</mcp_servers>")
     return ("<mcp_servers>\nMCP servers the person has set up, reached from bash: "
             f"`{command} tools <server>` lists a server's tools, `{command} tools <server> <tool>` shows one with its "
             f"input schema, and `{command} call <server> <tool> '<JSON arguments>'` calls it.\n"
