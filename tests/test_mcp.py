@@ -194,6 +194,59 @@ def test_windows_persistent_mcp_expires_and_removes_its_endpoint(stdio_server, t
     assert not endpoint.exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="exercises Windows daemon restart after forced termination")
+def test_windows_persistent_mcp_recovers_after_a_daemon_crash(stdio_server, tmp_path):
+    import _winapi
+    import subprocess
+    import time
+
+    from freehand import mcp_windows
+
+    ready = tmp_path / "server-pid"
+    source = ("from pathlib import Path\n"
+              f"Path({str(ready)!r}).write_text(str(__import__('os').getpid()))\n" + STDIO_SERVER)
+    stdio_server.write_text(source, encoding="utf-8")
+    spec = {**session.load_settings()["mcp_servers"]["files"], "persistent": True}
+    session.save_setting("mcp_servers", {"files": spec})
+    path = mcp._windows_endpoint_path("files", spec)
+    proxy = subprocess.Popen([sys.executable, "-m", "freehand", "mcp", "_daemon", "files"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+    child = None
+    replacement = None
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not path.is_file():
+            assert proxy.poll() is None
+            time.sleep(0.05)
+        first = mcp_windows._read_state(path)
+        if first is None:
+            pytest.fail("the first daemon did not publish its endpoint")
+        child_pid = int(ready.read_text(encoding="utf-8"))
+        child = _winapi.OpenProcess(0x00100000, False, child_pid)
+        proxy.kill()
+        proxy.wait(timeout=5)
+        assert _winapi.WaitForSingleObject(child, 5000) == 0
+
+        with mcp.open_client("files", spec, timeout=20) as client:
+            replacement = client.endpoint
+            if replacement == first:
+                pytest.fail("the new daemon reused the crashed daemon's identity")
+            assert {tool["name"] for tool in client.tools()} == {"echo", "fail"}
+    finally:
+        if proxy.poll() is None:
+            proxy.kill()
+            proxy.wait(timeout=5)
+        if child is not None:
+            _winapi.CloseHandle(child)
+        if replacement is not None:
+            mcp_windows.request(replacement, {"op": "stop"}, 5)
+            deadline = time.monotonic() + 8
+            while path.is_file() and time.monotonic() < deadline:
+                time.sleep(0.05)
+    assert not path.exists()
+
+
 def test_tools_are_listed_and_called_over_http_with_json_and_event_stream_answers(capsys, monkeypatch):
     seen: list[dict] = []
 

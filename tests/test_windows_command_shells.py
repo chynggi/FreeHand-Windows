@@ -92,7 +92,8 @@ def test_windows_cmd_batch_round_trip_through_the_cli(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["pwsh", "powershell", "cmd"])
-def test_windows_native_shell_cancel_reaps_the_command_tree(tmp_path, kind):
+@pytest.mark.parametrize("stop", ["cancel", "timeout"])
+def test_windows_native_shell_reaps_the_command_tree(tmp_path, kind, stop):
     import _winapi
     from concurrent.futures import ThreadPoolExecutor
     import time
@@ -117,7 +118,8 @@ def test_windows_native_shell_cancel_reaps_the_command_tree(tmp_path, kind):
     ready = tmp_path / "ready"
     handles = []
     with ThreadPoolExecutor(max_workers=1) as pool:
-        run = pool.submit(agent.tool_bash, {"command": command, "timeout_s": 30}, 1)
+        timeout = 30 if stop == "cancel" else 6
+        run = pool.submit(agent.tool_bash, {"command": command, "timeout_s": timeout}, 1)
         try:
             deadline = time.monotonic() + 12
             while not ready.is_file() and not run.done() and time.monotonic() < deadline:
@@ -125,9 +127,12 @@ def test_windows_native_shell_cancel_reaps_the_command_tree(tmp_path, kind):
             assert ready.is_file(), "the native command did not start its child processes"
             for pid in ready.read_text(encoding="utf-8").split():
                 handles.append(_winapi.OpenProcess(0x00100000, False, int(pid)))
-            agent.cancel()
-            with pytest.raises(Cancelled):
-                run.result(timeout=8)
+            if stop == "cancel":
+                agent.cancel()
+                with pytest.raises(Cancelled):
+                    run.result(timeout=8)
+            else:
+                assert f"[killed after {timeout}s timeout]" in run.result(timeout=10)
             for handle in handles:
                 assert _winapi.WaitForSingleObject(handle, 3000) == 0
         finally:

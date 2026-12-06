@@ -818,7 +818,8 @@ def test_windows_starts_from_four_shells(tmp_path, cli_env, shell):
         model.close()
 
 
-def test_windows_console_ctrl_c(tmp_path, cli_env):
+@pytest.mark.parametrize("kind", ["bash", "pwsh", "powershell", "cmd"])
+def test_windows_console_ctrl_c(tmp_path, cli_env, kind):
     child = """\
 import os, subprocess, sys, time
 grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
@@ -860,10 +861,20 @@ finally:
 """
     (tmp_path / "child.py").write_text(child, encoding="utf-8")
     (tmp_path / "console.py").write_text(console, encoding="utf-8")
-    command = f"{shlex.quote(Path(sys.executable).as_posix())} child.py; exit $?"
-    model = FakeResponses([[call("bash", 1, command=command, timeout_s=40)], [say("next succeeded")]])
+    if kind == "bash":
+        command = f"{shlex.quote(Path(sys.executable).as_posix())} child.py; exit $?"
+        tool = "bash"
+    elif kind == "cmd":
+        command = f'"{sys.executable}" child.py'
+        tool = "cmd"
+    else:
+        from freehand.runtime.winshell import quote_powershell
+
+        command = f"& {quote_powershell(sys.executable)} child.py"
+        tool = "powershell"
+    model = FakeResponses([[call(tool, 1, command=command, timeout_s=40)], [say("next succeeded")]])
     try:
-        cli_settings(cli_env, api_base=model.url, model="fake", auth="none")
+        cli_settings(cli_env, api_base=model.url, model="fake", auth="none", command_shell=kind)
         startup = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE)
         run = subprocess.run([sys.executable, "console.py"], cwd=tmp_path, env=cli_env, capture_output=True,
                              startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=25)

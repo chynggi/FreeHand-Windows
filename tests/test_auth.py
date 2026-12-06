@@ -67,6 +67,25 @@ def test_first_sign_in_registers_and_stores_credentials_privately(fake_auth, iso
     assert saved["active"] == "user-1" and saved["accounts"]["user-1"]["refresh_token"] == "refresh-1"
 
 
+def test_cli_login_and_logout_use_the_offline_oauth_flow(fake_auth, monkeypatch, capsys):
+    from freehand import cli
+
+    real_login = auth.login
+
+    def local_callback(store, **options):
+        options.update(open_browser=browser(fake_auth), notify=lambda _message: None)
+        return real_login(store, **options)
+
+    monkeypatch.setattr(auth, "login", local_callback)
+    monkeypatch.setattr(cli, "plan_line", lambda: "Fake plan")
+    assert cli.main(["login", "--port", "0", "--no-browser"]) == 0
+    assert auth.Store().has_login()
+    assert "Signed in with ChatGPT" in capsys.readouterr().out
+    assert cli.main(["logout"]) == 0
+    assert not auth.Store().has_login()
+    assert "Signed out" in capsys.readouterr().out
+
+
 def test_wrong_state_is_ignored_and_the_real_callback_still_completes(fake_auth):
     store = auth.Store()
     real = browser(fake_auth)

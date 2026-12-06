@@ -104,6 +104,32 @@ def test_installed_windows_desktop_runs_and_reuses_its_service(tmp_path):
         launch_app(app, env)
         reused_pid = json.loads(state_file.read_text(encoding="utf-8"))["pid"]
         assert reused_pid == state["pid"]
+
+        ready = work / "terminal-ready"
+        (work / "terminal-child.py").write_text(
+            "import os, time\nfrom pathlib import Path\n"
+            "Path('terminal-pid.tmp').write_text(str(os.getpid()))\n"
+            "os.replace('terminal-pid.tmp', 'terminal-ready')\ntime.sleep(60)\n", encoding="utf-8")
+        terminal = "/api/workbench/terminal"
+        command = f"{shlex.quote(Path(sys.executable).as_posix())} terminal-child.py"
+        term = daemon._call(state, terminal, {"session": sid, "action": "start", "command": command})
+        terminal_id = term["id"]
+        terminal_child = None
+        try:
+            deadline = time.monotonic() + 15
+            while not ready.is_file() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert ready.is_file(), "the bundled terminal did not start the command"
+            terminal_child = _winapi.OpenProcess(0x00100000, False, int(ready.read_text(encoding="utf-8")))
+        finally:
+            try:
+                daemon._call(state, terminal, {"session": sid, "id": terminal_id, "action": "close"})
+                if terminal_child is not None:
+                    assert _winapi.WaitForSingleObject(terminal_child, 5000) == 0
+            finally:
+                if terminal_child is not None:
+                    _winapi.CloseHandle(terminal_child)
+
         daemon._call(state, "/api/shutdown", {})
         assert _winapi.WaitForSingleObject(handle, 10000) == 0
         assert not state_file.exists()
