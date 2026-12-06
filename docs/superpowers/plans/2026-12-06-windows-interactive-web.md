@@ -44,11 +44,23 @@
 
 ## 작업 4 · Windows 데스크톱과 전체 CI
 
-- [ ] 패키징 설정과 Python 실행 파일 탐지·리소스 경로를 점검하고 Windows 배포 대상과 실행 테스트를 정의한다.
-  앱 시작 직후의 Web 연결, 가짜 모델 응답, 앱과 런타임 종료를 실제 패키지로 검증한다.
-- [ ] 기존 `.github/workflows/ci.yml`의 Windows 결과 게이트에 검증을 추가한다. Linux·macOS의 Core와 Browser 및
-  Windows 대상 작업을 검증한다. `desktop/` 변경 시 저장소 지침의 npm 감사·의존성·업데이트 테스트를 실행한다.
-- [ ] 작업별 커밋과 변경 전체를 자체 검토한다. PR CI가 실패하면 이번 변경에서 생긴 원인을 고쳐 새 실행을 끝까지 확인한다.
+- [ ] Windows x64용 NSIS 설치 파일을 생성한다. 기존 PyInstaller 진입점과 리소스 레이아웃을 사용하고,
+  Windows에서는 `runtime/freehand/freehand.exe`의 버전을 별도 임시 홈에서 확인한다. Git Bash를 포함한
+  Windows 사용 조건을 데스크톱 문서에 명시한다. 이 단계의 설치 파일은 GitHub Actions 산출물로 제공한다.
+- [ ] `desktop/main.js`에서 개발 가상환경, 패키지 리소스와 PATH의 플랫폼별 실행 파일 이름을 일관되게 찾는다.
+  `FREEHAND_BIN`과 사용자가 지정한 실행 파일의 우선순위를 유지한다. Windows에서 앱이 Web 시작 프로세스를
+  띄울 때 콘솔 창을 숨긴다. 스모크는 저장소 CLI나 `FREEHAND_BIN` 없이 설치된 패키지의 런타임을 사용한다.
+- [ ] Windows CI에서 서명 없이 NSIS를 빌드하고 임시 경로에 설치한다. 기존 Electron 스모크 모드를 이용해
+  렌더러를 숨긴 상태로 화면 준비, 프리로드 브리지, 로컬 서버 인증을 확인한다. 공백과 비ASCII 문자가 포함된
+  작업 폴더 및 별도 `FREEHAND_HOME`으로 기존 가짜 모델을 사용해 질문과 응답을 한 턴 검증한다.
+- [ ] Electron 종료 후에도 같은 Web 데몬을 재사용할 수 있는지 확인한다. 테스트에서 서버를 명시적으로 종료하고
+  데몬과 소유한 터미널 프로세스가 모두 정리됐는지 확인한다. 실패 경로에서도 테스트 소유 PID를 정리한다.
+  인증 URL과 토큰은 CI 출력·산출물에 기록하지 않는다.
+- [ ] `.github/workflows/ci.yml`에 패키지 및 스모크 작업을 추가하고 Windows 변경 범위와 결과 게이트에 연결한다.
+  `desktop/` 변경 시 npm 감사와 `npm run test:build-deps`, `npm run test:updates`를 실행한다.
+  기존 Linux·macOS Core 및 Browser 작업과 Windows 작업의 성공을 확인한다.
+- [ ] 설치 파일과 확인 범위를 문서에 기록한다. 서명과 공개 릴리스는 기존 승인된 릴리스 절차를 따른다.
+  작업별 커밋과 전체 변경을 자체 검토하고, PR CI 실패 시 이번 변경에서 생긴 원인을 수정해 다시 검증한다.
 
 ## 이후 단계
 
