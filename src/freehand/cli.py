@@ -16,7 +16,7 @@ from typing import Any
 
 from freehand import __version__
 from freehand.runtime import agent as runtime
-from freehand.runtime import auth, providers, shellenv
+from freehand.runtime import auth, providers, shellenv, winshell
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
 DIST = "freehand-ai"                 # the distribution name; the command and the package are called freehand
@@ -579,6 +579,29 @@ def _windows_utf8(stream: Any) -> None:
         stream.reconfigure(encoding="utf-8", errors="strict" if stream is sys.stdin else "backslashreplace")
 
 
+def _command_shell_problem(kind: str) -> str | None:
+    if not isinstance(kind, str) or kind not in ("bash", *winshell.WINDOWS_COMMAND_SHELLS):
+        return f"Unknown command shell {kind!r}."
+    if sys.platform != "win32":
+        return f"{kind} command sessions require Windows." if kind != "bash" else None
+    try:
+        if kind == "bash":
+            shellenv.resolve_windows_bash(os.environ)
+        elif kind == "cmd":
+            winshell.resolve_cmd(os.environ)
+        else:
+            winshell.resolve_powershell(kind, os.environ)
+    except RuntimeError as exc:
+        return str(exc)
+    return None
+
+
+def _saved_command_shell(path: Path) -> str:
+    agent = runtime.Agent(path)
+    agent.load_config()
+    return agent.command_shell
+
+
 def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = False, *, cont: bool = False,
               resume: str | None = None) -> int:
     """Headless: one task, activity on stderr, the model's final reply on stdout. With *cont* or *resume* the
@@ -610,10 +633,14 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
             d = found[0]["path"]
         else:
             print("No earlier session in this directory; starting a new one.", file=sys.stderr)
+    kind = (_saved_command_shell(d) if d is not None else
+            overrides.get("command_shell") or session.load_settings().get("command_shell", "bash"))
+    if problem := _command_shell_problem(kind):
+        return _headless_error(problem, as_json=as_json)
     console = Console(stderr=True, highlight=False)
     json_out = sys.stdout if as_json else None
     if d is not None:
-        bound = [k for k in ("provider", "api_base", "api_key_env") if k in overrides]
+        bound = [k for k in ("provider", "api_base", "api_key_env", "command_shell") if k in overrides]
         if bound:                                    # a session keeps the API it was started with
             flags = ", ".join("--" + k.replace("_", "-") for k in bound)
             print(f"Ignored for a resumed session: {flags}.", file=sys.stderr)
@@ -638,7 +665,7 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
         # a slash command that is a message (yours, a trusted project's, a skill, /init, /review) is sent as the
         # text it stands for, as the terminal sends it
         task = usercommands.expand(cwd, task.strip(), project=trusted, taken=ui.COMMANDS) or task.strip()
-        (d / "task.md").write_text(session.context_block(cwd, project=trusted)
+        (d / "task.md").write_text(session.context_block(cwd, project=trusted, command_shell=agent.command_shell)
                                    + task + "\n", encoding="utf-8")
         rc, summary = ui.run_headless(d, console=console, json_out=json_out)
     if summary:
@@ -647,7 +674,8 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
     return rc
 
 
-VALUE_OPTIONS = {"-p", "--print", "--model", "--effort", "--provider", "--api-base", "--api-key-env"}
+VALUE_OPTIONS = {"-p", "--print", "--model", "--effort", "--provider", "--api-base", "--api-key-env",
+                 "--command-shell"}
 
 
 def first_message(argv: list[str], commands: set[str]) -> tuple[list[str], str | None]:
@@ -710,6 +738,10 @@ def run_interactive(cwd: Path, args: argparse.Namespace, overrides: dict[str, An
     from freehand import session, ui
     d = pick_session(cwd, args.resume or None, args.cont) if (args.cont or args.resume is not None) else None
     resumed = d is not None
+    kind = (_saved_command_shell(d) if d is not None else
+            overrides.get("command_shell") or session.load_settings().get("command_shell", "bash"))
+    if problem := _command_shell_problem(kind):
+        return _headless_error(problem, as_json=False)
     if d is not None and getattr(args, "fork", False):   # --fork: go on in a copy; the session picked stays as it was
         before = d.name
         d = session.fork(d)
@@ -720,7 +752,7 @@ def run_interactive(cwd: Path, args: argparse.Namespace, overrides: dict[str, An
         d = session.create(cwd, interactive=True, overrides=overrides)
     app = ui.Interactive(d, cwd, first=getattr(args, "first", None), overrides=overrides)
     if resumed:
-        bound = [k for k in ("provider", "api_base", "api_key_env") if k in overrides]
+        bound = [k for k in ("provider", "api_base", "api_key_env", "command_shell") if k in overrides]
         if bound:                                    # the transcript is in the session's provider format
             print(f"Ignored for a resumed session: {', '.join('--' + k.replace('_', '-') for k in bound)}.", file=sys.stderr)
         for key, value in overrides.items():         # model and effort apply to it, without becoming defaults
@@ -1144,9 +1176,12 @@ def cmd_gc(args: argparse.Namespace) -> int:
                 if not target.exists() and repo.stat().st_mtime < cutoff:
                     remove(repo, f"snapshots/{repo.name} (missing workdir)")
                     continue
-            if not dry and shutil.which("git") and (repo / "HEAD").exists():
-                subprocess.run(["git", f"--git-dir={repo}", "gc", "--auto", "--quiet"],
-                               capture_output=True, timeout=60)
+            if not dry and (repo / "HEAD").exists():
+                try:
+                    command = shellenv.git_command(f"--git-dir={repo}", "gc", "--auto", "--quiet")
+                    subprocess.run(command, capture_output=True, timeout=60)
+                except FileNotFoundError:
+                    pass
     # 5. Rotated web.log.*
     for old_log in sorted(home.glob("web.log.*")):
         remove(old_log, old_log.name)
@@ -1205,6 +1240,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="freehand", description="An agent harness that leaves the decisions to the model. "
                                      "Run without a command for an interactive session in the current directory.")
     parser.add_argument("--version", action="version", version=f"freehand {__version__}")
+    parser.add_argument("--command-shell", choices=("bash", *winshell.WINDOWS_COMMAND_SHELLS),
+                        help="command shell for a new Windows session (default: Bash)")
     parser.add_argument("-p", "--print", dest="task", metavar="TASK", help="run TASK without the interactive UI; "
                         "activity goes to stderr, the final summary to stdout. `-p -` reads TASK from standard input")
     parser.add_argument("--json", action="store_true", help="with -p: print one JSON event per line on stdout "
@@ -1336,36 +1373,31 @@ def main(argv: list[str] | None = None) -> int:
     if first is not None and args.task is not None:
         parser.error(f"give the task once: after -p, or as {first!r} without -p")
     if windows:
-        if args.command != "doctor" and (args.command or args.task is None):
-            return _headless_error("Native Windows supports `freehand doctor` and `freehand -p TASK`.\n"
-                                   "For interactive sessions and other commands, use Freehand in WSL2. "
-                                   "Install WSL2 with `wsl --install`.", as_json=False)
-        if args.task is not None and (args.cont or args.resume is not None or args.fork):
-            return _headless_error("Native Windows requires a new session with `freehand -p TASK`.", as_json=args.json)
+        if args.command is None and args.task is None and not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return _headless_error('Start a native Windows interactive session in a terminal, or use '
+                                   '`freehand -p TASK` for scripts. WSL2 is also available via `wsl --install`.',
+                                   as_json=False)
+        if args.command not in {None, "doctor", "web", "status", "login", "logout", "mcp"}:
+            return _headless_error("Use WSL2 for this command (`wsl --install`). Native Windows supports the terminal, "
+                                   "`freehand -p TASK`, and `freehand web`.", as_json=False)
+        if args.task is not None and args.fork:
+            return _headless_error("Run a headless Windows session without --fork.", as_json=args.json)
     from freehand import session
     try:
         # The browser's recovery panel must open even with a broken config.
-        settings = session.read_settings() if args.command != "web" else {}
+        if args.command != "web":
+            session.read_settings()
     except session.SettingsError as exc:             # going on would mean the defaults, and writing over the file
         return _headless_error(str(exc), as_json=windows and args.task is not None and args.json)
-    if windows and args.command is None:
-        from freehand import hooks, mcp
-
-        try:
-            shellenv.resolve_windows_bash(os.environ)
-        except RuntimeError as exc:
-            return _headless_error(str(exc), as_json=args.json)
-        if any(hooks.configured(event) for event in hooks.EVENTS):
-            return _headless_error("Native Windows cannot run a session with configured hooks.", as_json=args.json)
-        if mcp.servers(settings):
-            return _headless_error("Native Windows cannot run a session with configured MCP servers.",
-                                   as_json=args.json)
+    if windows and args.command == "web":
+        if problem := _command_shell_problem("bash"):
+            return _headless_error(problem, as_json=args.json)
     if args.command:
         return int(args.func(args))
     cwd = Path.cwd()
     overrides = {k: v for k, v in (("model", args.session_model), ("reasoning_effort", args.session_effort),
                                     ("provider", args.provider), ("api_base", args.api_base),
-                                    ("api_key_env", args.api_key_env)) if v}
+                                    ("api_key_env", args.api_key_env), ("command_shell", args.command_shell)) if v}
     if args.provider == "openai-chat" and not (args.api_base and args.session_model):
         print("--provider openai-chat needs --api-base and --model (for example --api-base https://openrouter.ai/api/v1 "
               "--model <model id> --api-key-env OPENROUTER_API_KEY).", file=sys.stderr)

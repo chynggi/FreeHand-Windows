@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from freehand.runtime import filelock, shellenv
+
 TIMEOUT_S = 30
 # Left out of snapshots: a file larger than this (data, media, archives: rarely what a turn edits, and copying them
 # into every session cost seconds before the first model call and hundreds of megabytes per session), and what
@@ -74,12 +76,7 @@ class Snapshots:
                     self._held -= 1
                 return
             self.git_dir.mkdir(parents=True, exist_ok=True)
-            with open(self.git_dir / "freehand.lock", "a+") as f:
-                try:
-                    import fcntl
-                    fcntl.flock(f, fcntl.LOCK_EX)
-                except (ImportError, OSError):   # pragma: no cover  (no flock: the thread lock still holds)
-                    pass
+            with filelock.hold(self.git_dir / "freehand.lock"):
                 self._held = 1
                 try:
                     yield
@@ -90,8 +87,10 @@ class Snapshots:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         try:
             with self._locked():
+                command = shellenv.git_command(*GIT[1:], f"--git-dir={self.git_dir}", f"--work-tree={self.workdir}",
+                                               *IDENTITY, *args)
                 out = subprocess.run(
-                    [*GIT, f"--git-dir={self.git_dir}", f"--work-tree={self.workdir}", *IDENTITY, *args],
+                    command,
                     cwd=self.workdir, capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
                     env=env)
         except FileNotFoundError:
@@ -131,8 +130,9 @@ class Snapshots:
         """In a git repository: read the project's objects instead of storing a copy (never written to)."""
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         try:
-            out = subprocess.run([*GIT, "rev-parse", "--git-common-dir"], cwd=self.workdir, capture_output=True,
-                                 text=True, timeout=TIMEOUT_S, env=env)
+            out = subprocess.run(shellenv.git_command(*GIT[1:], "rev-parse", "--git-common-dir"), cwd=self.workdir,
+                                 capture_output=True, text=True, encoding="utf-8" if os.name == "nt" else None,
+                                 timeout=TIMEOUT_S, env=env)
         except (OSError, subprocess.SubprocessError):
             return
         common = out.stdout.strip() if out.returncode == 0 else ""
@@ -144,7 +144,8 @@ class Snapshots:
     def _has_commit(self, path: str) -> bool:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         try:
-            return subprocess.run([*GIT, "rev-parse", "--verify", "-q", "HEAD"], cwd=self.workdir / path,
+            return subprocess.run(shellenv.git_command(*GIT[1:], "rev-parse", "--verify", "-q", "HEAD"),
+                                  cwd=self.workdir / path,
                                   capture_output=True, timeout=TIMEOUT_S, env=env).returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False

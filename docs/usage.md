@@ -43,9 +43,18 @@ python -m pip install .
 python -m freehand doctor
 ```
 
-Start `freehand` from Command Prompt, Windows PowerShell 5.1, PowerShell 7, or Git Bash. The agent runs its commands
-with Git Bash in each case. Freehand searches for Git for Windows on `PATH` and in its standard install directories.
-For a custom installation, set `FREEHAND_BASH` to the full path of its `bin\bash.exe`.
+Start `freehand` from Command Prompt, Windows PowerShell 5.1, PowerShell 7, or Git Bash. The agent uses Git Bash by
+default. Freehand searches for Git for Windows on `PATH` and in its standard install directories, then tries MSYS2
+on `PATH` and under the system drive's `msys64` directory. As a third choice, it recognizes the published win-bash
+1.1 distribution on `PATH` (the shell reports version 0.8.5). To choose an installation, set `FREEHAND_BASH` to
+the full path of its `bash.exe`. win-bash uses legacy Bash syntax and Windows drive-letter paths. Workspace Git
+operations use Git for Windows.
+
+To start a session using a native command tool, pass `--command-shell pwsh` for PowerShell 7,
+`--command-shell powershell` for Windows PowerShell 5.1, or `--command-shell cmd` for CMD.
+This choice is saved in the session and used on resume. Set `"command_shell"` in your Freehand settings to
+select it for new sessions, including from the Web interface. CMD uses batch syntax, including `%%` for
+`FOR` variables and `exit /b` when setting a command's exit status.
 
 Set `OPENAI_API_KEY` for the default provider, or set `ANTHROPIC_API_KEY` and select `--provider anthropic`.
 For an authenticated Chat Completions endpoint, set the variable passed to `--api-key-env`. For example, with
@@ -70,9 +79,14 @@ try {
 }
 ```
 
-Native Windows support covers fresh `-p` sessions and `doctor`. Use a separate `FREEHAND_HOME` if your usual profile
-configures hooks or MCP servers. Interactive sessions, session resume, `freehand login`, Web, and Desktop are
-available through their respective supported macOS and Linux paths.
+Run `python -m freehand` from a terminal for an interactive session. Add `--resume SESSION_ID` to reopen a session
+or use `--continue -p TASK` to send another message from a script.
+Use `python -m freehand login` to sign in or save an API key. `python -m freehand web` opens the local browser
+interface, and `python -m freehand web --background` starts or reuses its background server.
+
+On Windows, `!command` and configured hooks use Git Bash. The Web interface opens a Git Bash session in its integrated
+terminal using Windows ConPTY. Windows supports HTTP and stdio MCP servers, including persistent stdio. For a stdio
+server, configure its Windows executable and arguments directly, such as `node.exe server.js` or `python.exe server.py`.
 
 ## Providers
 

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from freehand import session
+from freehand.runtime import shellenv
 
 EVENTS = ("on_session_start", "pre_bash", "post_bash", "post_turn")
 DEFAULT_TIMEOUT_S = 15.0
@@ -70,9 +71,6 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
     specs = configured(event)
     if not specs:
         return None
-    if os.name == "nt":
-        # Settings can change after the Windows CLI's initial hook check.
-        return "Native Windows cannot run configured hooks." if blocking else None
     body = (json.dumps({"event": event, **payload}, ensure_ascii=False) + "\n").encode("utf-8")
     for spec in specs:
         # Files, not pipes: run() waits for EOF on captured pipes, which a background process the hook started
@@ -83,21 +81,36 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
                     tempfile.TemporaryFile() as stderr:
                 stdin.write(body)
                 stdin.seek(0)
-                done = subprocess.run(
-                    spec["command"], shell=True, stdin=stdin, stdout=stdout, stderr=stderr,
-                    timeout=spec["timeout_s"], cwd=str(cwd) if cwd and cwd.is_dir() else None,
-                )
-                reason = _hook_reason(stderr, stdout) if blocking and done.returncode != 0 else ""
+                workdir = cwd if cwd and cwd.is_dir() else Path.cwd()
+                if os.name == "nt":
+                    from freehand.runtime import winprocess
+
+                    shell = shellenv.resolve_windows_bash(os.environ)
+                    argv = shellenv.windows_bash_command(shell, spec["command"])
+                    proc = winprocess.start_bash(argv, cwd=str(workdir.resolve()),
+                                                 env=shellenv.windows_bash_environment(shell, os.environ),
+                                                 output=stdout, stdin=stdin, stderr=stderr)
+                    try:
+                        code = proc.wait(spec["timeout_s"])
+                    except BaseException:
+                        proc.terminate_tree()
+                        raise
+                    finally:
+                        proc.close()
+                else:
+                    code = subprocess.run(spec["command"], shell=True, stdin=stdin, stdout=stdout, stderr=stderr,
+                                          timeout=spec["timeout_s"], cwd=workdir).returncode
+                reason = _hook_reason(stderr, stdout) if blocking and code != 0 else ""
         except subprocess.TimeoutExpired:
             if blocking:
                 return f"hook timed out after {spec['timeout_s']:g}s"
             continue
-        except OSError as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             if blocking:
                 return f"hook could not run ({exc})"
             continue
-        if blocking and done.returncode != 0:
-            return reason or f"hook exited with status {done.returncode}"
+        if blocking and code != 0:
+            return reason or f"hook exited with status {code}"
     return None
 
 

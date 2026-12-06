@@ -100,6 +100,153 @@ def test_a_server_that_does_not_start_or_dies_says_why(tmp_path, capsys):
     assert "dies: the server stopped" in err and "missing API key" in err
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="exercises Windows job and anonymous pipe cleanup")
+def test_windows_mcp_server_that_does_not_read_input_keeps_a_bounded_timeout(tmp_path):
+    import _winapi
+    import time
+
+    ready = tmp_path / "ready"
+    command = (
+        "import subprocess, sys, time; from pathlib import Path; "
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        "Path(sys.argv[1]).write_text(str(child.pid)); time.sleep(60)"
+    )
+    server = mcp.Stdio({"command": sys.executable, "args": ["-c", command, str(ready)]}, timeout=0.5)
+    child = None
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if ready.is_file() and (pid := ready.read_text()).isdigit():
+                child = _winapi.OpenProcess(0x00100000, False, int(pid))
+                break
+            time.sleep(0.05)
+        assert child is not None, "the subprocess did not announce its child"
+        with pytest.raises(mcp.McpError, match="did not take its input"):
+            server.send({"payload": "x" * 1000000})
+    finally:
+        try:
+            server.close()
+            if child is not None:
+                assert _winapi.WaitForSingleObject(child, 3000) == 0
+        finally:
+            if child is not None:
+                _winapi.CloseHandle(child)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="exercises the Windows persistent MCP transport")
+def test_windows_persistent_mcp_reuses_one_server_for_concurrent_clients(stdio_server):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+
+    from freehand import mcp_windows
+
+    server = STDIO_SERVER.replace('text = f"', 'text = f"{os.getpid()} | ')
+    stdio_server.write_text(server, encoding="utf-8")
+    spec = {**session.load_settings()["mcp_servers"]["files"], "persistent": True}
+    session.save_setting("mcp_servers", {"files": spec})
+    endpoint = mcp._windows_endpoint_path("files", spec)
+
+    def call(text):
+        with mcp.open_client("files", spec, timeout=20) as client:
+            return client.call("echo", {"text": text})["content"][0]["text"].split(" | ", 2)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(call, ["first", "second"])
+        assert first[0].isdigit() and first[0] == second[0]
+        assert [first[1], second[1]] == ["first", "second"]
+        assert call("third")[0] == first[0]
+        port, _ = mcp_windows._read_state(endpoint)
+        with pytest.raises(mcp.McpError, match="could not prove its identity"):
+            mcp_windows.request((port, b"x" * 32), {"op": "stop"}, 5)
+        assert call("fourth")[0] == first[0]
+    finally:
+        state = mcp_windows._read_state(endpoint)
+        if state is not None:
+            mcp_windows.request(state, {"op": "stop"}, 5)
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and endpoint.is_file():
+                time.sleep(0.05)
+    assert not endpoint.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="exercises the Windows persistent MCP transport")
+def test_windows_persistent_mcp_expires_and_removes_its_endpoint(stdio_server, tmp_path):
+    from freehand import mcp_windows
+    from freehand.runtime import privatefile
+
+    endpoint = tmp_path / "mcp.json"
+    written = threading.Event()
+    original = privatefile.write_private
+
+    def notify(path, data):
+        original(path, data)
+        written.set()
+
+    spec = session.load_settings()["mcp_servers"]["files"]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(privatefile, "write_private", notify)
+        worker = threading.Thread(target=mcp_windows.serve, args=(endpoint, "files", spec, 1), daemon=True)
+        worker.start()
+        assert written.wait(15), "the daemon never published its protected endpoint"
+        worker.join(10)
+    assert not worker.is_alive()
+    assert not endpoint.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="exercises Windows daemon restart after forced termination")
+def test_windows_persistent_mcp_recovers_after_a_daemon_crash(stdio_server, tmp_path):
+    import _winapi
+    import subprocess
+    import time
+
+    from freehand import mcp_windows
+
+    ready = tmp_path / "server-pid"
+    source = ("from pathlib import Path\n"
+              f"Path({str(ready)!r}).write_text(str(__import__('os').getpid()))\n" + STDIO_SERVER)
+    stdio_server.write_text(source, encoding="utf-8")
+    spec = {**session.load_settings()["mcp_servers"]["files"], "persistent": True}
+    session.save_setting("mcp_servers", {"files": spec})
+    path = mcp._windows_endpoint_path("files", spec)
+    proxy = subprocess.Popen([sys.executable, "-m", "freehand", "mcp", "_daemon", "files"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+    child = None
+    replacement = None
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not path.is_file():
+            assert proxy.poll() is None
+            time.sleep(0.05)
+        first = mcp_windows._read_state(path)
+        if first is None:
+            pytest.fail("the first daemon did not publish its endpoint")
+        child_pid = int(ready.read_text(encoding="utf-8"))
+        child = _winapi.OpenProcess(0x00100000, False, child_pid)
+        proxy.kill()
+        proxy.wait(timeout=5)
+        assert _winapi.WaitForSingleObject(child, 5000) == 0
+
+        with mcp.open_client("files", spec, timeout=20) as client:
+            replacement = client.endpoint
+            if replacement == first:
+                pytest.fail("the new daemon reused the crashed daemon's identity")
+            assert {tool["name"] for tool in client.tools()} == {"echo", "fail"}
+    finally:
+        if proxy.poll() is None:
+            proxy.kill()
+            proxy.wait(timeout=5)
+        if child is not None:
+            _winapi.CloseHandle(child)
+        if replacement is not None:
+            mcp_windows.request(replacement, {"op": "stop"}, 5)
+            deadline = time.monotonic() + 8
+            while path.is_file() and time.monotonic() < deadline:
+                time.sleep(0.05)
+    assert not path.exists()
+
+
 def test_tools_are_listed_and_called_over_http_with_json_and_event_stream_answers(capsys, monkeypatch):
     seen: list[dict] = []
 
@@ -195,4 +342,6 @@ def test_the_model_reaches_a_server_with_a_command(stdio_server, tmp_path):
     assert "<mcp_servers>" in first and "\n- files\n" in first
     assert [t["name"] for t in srv.requests[0]["tools"]] == ["bash"]          # no tool was added
     output = next(i["output"] for i in srv.requests[1]["input"] if i.get("type") == "function_call_output")
-    assert output.startswith("from the model | roots: -32601 | token: secret-1\n[exit 0")
+    lines = output.splitlines()
+    assert lines[0] == "from the model | roots: -32601 | token: secret-1"
+    assert lines[1].startswith("[exit 0")

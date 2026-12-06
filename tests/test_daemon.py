@@ -12,10 +12,13 @@ import pytest
 from freehand import daemon
 
 
-def stop(state):
+def stop(state, request):
     try:
-        os.kill(state["pid"], 15)
-    except (ProcessLookupError, TypeError, KeyError):
+        if os.name == "nt" and state:
+            request(state, "/api/shutdown", {})
+        else:
+            os.kill(state["pid"], 15)
+    except (ProcessLookupError, TypeError, KeyError, http.client.HTTPException):
         pass
 
 
@@ -37,15 +40,18 @@ def test_a_background_server_is_started_reused_and_replaced_by_a_newer_build(
     state = daemon.read_state()
     try:
         assert first["reused"] is False and state["build"] == "build-a"
-        assert oct(daemon.state_path().stat().st_mode)[-3:] == "600"           # it holds the token
-        assert daemon.ensure(tmp_path) == {**first, "reused": True}             # the app opened again: same server
+        if os.name != "nt":
+            assert oct(daemon.state_path().stat().st_mode)[-3:] == "600"       # it holds the token
+        if daemon.ensure(tmp_path) != {**first, "reused": True}:
+            pytest.fail("Reopening Freehand should reuse the same server.")
         assert daemon.ping(state)["busy"] is False
         monkeypatch.setenv("FREEHAND_WEB_BUILD", "build-b")                     # an update, while it is idle
         second = daemon.ensure(tmp_path)
-        assert second["reused"] is False and second["url"] != first["url"]
+        if second["reused"] or second["url"] == first["url"]:
+            pytest.fail("An idle server should be replaced by the newer build.")
         assert daemon.ping(state) is None and daemon.read_state()["build"] == "build-b"
     finally:
-        stop(daemon.read_state() or {})
+        stop(daemon.read_state() or {}, original_call)
 
 
 def test_an_out_of_date_server_that_is_working_is_kept(monkeypatch):
@@ -59,6 +65,7 @@ def test_an_out_of_date_server_that_is_working_is_kept(monkeypatch):
 
 def test_an_idle_background_server_ends_and_says_so(tmp_path, monkeypatch):
     monkeypatch.setenv("FREEHAND_WEB_IDLE_S", "1")
+    monkeypatch.setenv("FREEHAND_WEB_BUILD", "idle-test")
     daemon.ensure(tmp_path)
     state = daemon.read_state()
     end = time.time() + 10

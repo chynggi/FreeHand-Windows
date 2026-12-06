@@ -16,13 +16,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator
 
-try:
-    import fcntl
-except ImportError:
-    fcntl = None  # type: ignore[assignment]
-
 from freehand import modelmetadata
-from freehand.runtime import auth, providers, shellenv
+from freehand.runtime import atomicfile, auth, filelock, providers, shellenv
 from freehand.runtime.agent import DEFAULT_CONFIG, base_model
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
@@ -46,7 +41,7 @@ INTERACTIVE_NOTE = ("\nThis is an interactive session with a person. A reply wit
 USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env", "bash_timeout_s", "request_extra",
                  "shell_environment_policy", "retry_budget_s", "request_max_retries", "stream_max_retries",
                  "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction", "progress_updates",
-                 "next_question",
+                 "next_question", "command_shell",
                  "context_window", "max_output_tokens", "model_options", "service_tier")
 RETRY_BUDGET_S = None
 PROVIDER_SETTINGS = ("model", "api_base", "auth", "api_key_env", "request_extra", "context_window",
@@ -219,21 +214,18 @@ def _settings_lock() -> Iterator[None]:
     """Serialize config.json / models.json read-modify-write across concurrent CLI and Web processes."""
     home = auth.home()
     home.mkdir(parents=True, exist_ok=True)
-    with open(home / "config.lock", "a+") as f:
-        if fcntl:
-            fcntl.flock(f, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if fcntl:
-                fcntl.flock(f, fcntl.LOCK_UN)
+    with filelock.hold(home / "config.lock"):
+        yield
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        staged.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        atomicfile.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def write_settings(data: dict[str, Any]) -> None:
@@ -735,13 +727,13 @@ def fork(d: Path, items: list[dict[str, Any]] | None = None, messages: list[dict
 def trash(d: Path) -> Path:
     """Take a session out of every list by moving it to trash/ under Freehand's home (as the web's delete does):
     not deleted, so a mistake can be undone by moving it back. Refused while a turn runs in it elsewhere."""
-    import fcntl
     # Taken even when no turn has made the lock file yet (a branch that never ran), and held until the folder has
     # moved: a turn starting meanwhile in another Freehand is refused instead of writing into it.
-    (d / ".state").mkdir(exist_ok=True)
-    with open(d / ".state" / "session.lock", "a+") as f:
+    lock = filelock.session_lock_path(d)
+    lock.parent.mkdir(exist_ok=True)
+    with contextlib.ExitStack() as stack:
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stack.enter_context(filelock.hold(lock, blocking=False))
         except BlockingIOError:
             raise RuntimeError("the model is working in that session in another Freehand; stop it there "
                                "first") from None
@@ -923,11 +915,9 @@ GIT = ("git", "-c", "core.fsmonitor=false")
 
 
 def git_root(cwd: Path) -> Path | None:
-    git = shellenv.find_windows_git(os.environ) if os.name == "nt" else GIT[0]
-    if not git:
-        return None
     try:
-        out = subprocess.run([git, *GIT[1:], "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True,
+        out = subprocess.run(shellenv.git_command(*GIT[1:], "rev-parse", "--show-toplevel"),
+                             cwd=cwd, capture_output=True, text=True,
                              encoding="utf-8" if os.name == "nt" else None, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1036,7 +1026,7 @@ def skills(cwd: Path, project: bool = True) -> list[dict[str, str]]:
     return list(found.values())
 
 
-def context_block(cwd: Path, max_chars: int = 40000, project: bool = True) -> str:
+def context_block(cwd: Path, max_chars: int = 40000, project: bool = True, command_shell: str = "bash") -> str:
     """Environment and instructions, sent once at the start of a session as part of the first message: the person's
     own AGENTS.md, the project's, where the skills are, and which MCP servers there are. *project* is False in a
     folder the person does not trust, whose AGENTS.md and skills are then left out.
@@ -1057,11 +1047,11 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True) -> st
     from freehand import mcp
     names = list(mcp.servers(load_settings()))
     if names:
-        parts.append(mcp.note(names, own_command() + " mcp"))
+        parts.append(mcp.note(names, own_command(command_shell) + " mcp", command_shell))
     return "<context>\n" + "\n".join(parts) + "\n</context>\n\n"
 
 
-def own_command() -> str:
+def own_command(command_shell: str = "bash") -> str:
     """How a command the model runs reaches this Freehand: `freehand` when that name on PATH is this installation,
     else this interpreter (a source checkout, or a PATH without the installation's directory)."""
     import shlex
@@ -1070,4 +1060,10 @@ def own_command() -> str:
     found = shutil.which("freehand")
     if found and Path(found).resolve().parent == Path(sys.executable).parent:
         return "freehand"
+    if command_shell in {"pwsh", "powershell"}:
+        from freehand.runtime.winshell import quote_powershell
+
+        return f"& {quote_powershell(sys.executable)} -m freehand"
+    if command_shell == "cmd":
+        return f'"{sys.executable}" -m freehand'
     return f"{shlex.quote(sys.executable)} -m freehand"

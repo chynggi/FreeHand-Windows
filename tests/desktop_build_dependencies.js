@@ -8,6 +8,8 @@ const builderRequire = createRequire(desktopRequire.resolve("app-builder-lib"));
 const universalRequire = createRequire(builderRequire.resolve("@electron/universal"));
 const { FileMatcher } = builderRequire("./fileMatcher");
 const config = desktopRequire("./package.json");
+assert.deepEqual(config.build.win.target, ["nsis"]);
+assert.equal(config.build.extraResources[0].to, "freehand");
 
 const files = new FileMatcher(root, "/unused-output", (value) => value, config.build.files).createFilter();
 const stat = { isDirectory: () => false };

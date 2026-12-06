@@ -13,4 +13,7 @@ else:
             os.environ["SSL_CERT_FILE"] = system_ca
 
     from freehand.cli import main
+    if sys.argv[1:4] == ["-m", "freehand", "mcp"]:
+        # The session's existing invocation uses the interpreter form when this executable is not on PATH.
+        del sys.argv[1:3]
     raise SystemExit(main())

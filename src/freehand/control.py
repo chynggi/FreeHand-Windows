@@ -20,14 +20,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from freehand import export, hooks, inputs, session, ui
-from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part
+from freehand.runtime import filelock
+from freehand.runtime.agent import COMMAND_TOOLS, Agent, Cancelled, SessionBusy, image_part
 from freehand.snapshots import SnapshotError, Snapshots
 from freehand.suggestions import Suggestions
-
-try:
-    import fcntl
-except ImportError:  # Windows: no session lock to look at, and so no turn of another process to follow
-    fcntl = None  # type: ignore[assignment]
 
 OUTPUT_MAX = 20000            # characters of a command's output sent to an interface; the whole is in the session
 TAIL_EVERY_S = 0.2            # how often a running command's output file is read for the interface
@@ -55,7 +51,7 @@ def doing(event: dict[str, Any], was: dict[str, Any] | None) -> dict[str, Any] |
         line = description or next((ln.strip() for ln in str(args.get("command") or "").splitlines() if ln.strip()), "")
         if description:
             label = {"label": description}
-        return ({"kind": "command", "text": line[:160], **label} if event.get("name") == "bash"
+        return ({"kind": "command", "text": line[:160], **label} if event.get("name") in COMMAND_TOOLS
                 else {"kind": "tool", "text": str(event.get("name") or ""), **label})
     if kind == "retry":
         return {"kind": "retrying", **label}
@@ -365,21 +361,12 @@ class Controller:
         """Whether another Freehand process runs a turn of this session now: it holds the session's lock. Looked at
         with a shared lock let go at once, and only when there is reason to (see watch), since the other process
         could not take the lock in the moment this one holds it."""
-        if fcntl is None or self.busy:
+        if self.busy:
             return False
         try:
-            fd = os.open(self.agent.state_dir / "session.lock", os.O_RDONLY)
-        except OSError:
-            return False
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return filelock.session_in_use(self.agent.h)
         except OSError:
             return True
-        else:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            return False
-        finally:
-            os.close(fd)
 
     def mine(self) -> None:
         """What this process wrote to the journal is not another's work."""
@@ -435,13 +422,13 @@ class Controller:
         elif kind == "tool_start":
             self._turn_tools += 1
             self.emit({"type": "tool_start", "name": data["name"], "args": data["args"]})
-            if data["name"] == "bash":
+            if data["name"] in COMMAND_TOOLS:
                 self.follow_output()
         elif kind == "tool_end":
             if self.tail:
                 self.tail.set()
             output, ok, status = str(data["result"]), True, ""
-            if data["name"] == "bash":
+            if data["name"] in COMMAND_TOOLS:
                 output, ok, status = ui.bash_parts(output)
             self.emit({"type": "tool_end", "name": data["name"], "output": clip(output), "ok": ok, "status": status})
         elif kind == "compaction_start":
@@ -678,7 +665,7 @@ class Controller:
             parts.append(image_part(data))
         if self.fresh:
             trusted = self.agent.cfg.get("project_instructions", True) is not False
-            text = session.context_block(self.cwd, project=trusted) + text
+            text = session.context_block(self.cwd, project=trusted, command_shell=self.agent.command_shell) + text
             self.fresh = False
         t0 = time.time()
         try:
@@ -816,7 +803,7 @@ class Controller:
         finally:
             with self.lock:
                 self.shell_proc = self.shell_cancel = None
-        if box and box[0].returncode is not None and box[0].returncode < 0:
+        if cancel.is_set() or (box and box[0].returncode is not None and box[0].returncode < 0):
             output += "\n[stopped]"
         if share:
             shared = f"I ran this command myself:\n$ {command}\n{output.rstrip()}\n[exit {rc}]"
@@ -824,8 +811,13 @@ class Controller:
                 if self.busy:
                     self.agent.queue_message(shared)
                 else:
-                    self.agent.add_user_context(shared)
-                    self.mine()
+                    try:
+                        self.agent.add_user_context(shared)
+                    except SessionBusy as exc:
+                        output += f"\n[output was not shared: {exc}]"
+                        share = False
+                    else:
+                        self.mine()
         event = {"type": "shell", "command": command, "rc": rc, "output": clip(output.rstrip("\n")), "shared": share}
         self.emit(event)
         return event

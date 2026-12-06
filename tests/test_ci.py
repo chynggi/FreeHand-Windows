@@ -155,6 +155,7 @@ def test_windows_headless_is_a_required_check_for_full_ci():
     source = (ROOT / '.github/workflows/ci.yml').read_text()
     job, result_job = source.split('\n  windows-headless:\n', 1)[1].split('\n  result:\n', 1)
     assert 'runs-on: windows-latest' in job and 'tests/test_windows_headless.py' in job
+    assert 'test_integrated_terminal_renders_real_shell_output --require-browser' in job
     assert any('windows-headless' in line for line in result_job.splitlines() if 'needs:' in line)
 
 
@@ -362,5 +363,6 @@ def test_chrome_entrypoint_exports_prepared_path_before_browser_health_check(tmp
     prepared = tmp_path / 'runner/Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
     assert output.read_text() == f'FREEHAND_CHROME={prepared}\n'
     workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-    assert workflow.index('ci.py chrome') < workflow.index('-k browser_connects') < workflow.index('--suite=browser')
-    assert 'FREEHAND_CHROME: ${{ steps.chrome.outputs.chrome-path }}' not in workflow
+    browser = workflow.split('\n  browser:\n', 1)[1].split('\n  runtime-python39:\n', 1)[0]
+    assert browser.index('ci.py chrome') < browser.index('-k browser_connects') < browser.index('--suite=browser')
+    assert 'FREEHAND_CHROME: ${{ steps.chrome.outputs.chrome-path }}' not in browser

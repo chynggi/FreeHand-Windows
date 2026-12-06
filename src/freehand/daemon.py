@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from freehand.runtime import auth
+from freehand.runtime import auth, filelock, privatefile
 
 # a server with nothing running and no page open this long ends (FREEHAND_WEB_IDLE_S: for tests)
 IDLE_S = float(os.environ.get("FREEHAND_WEB_IDLE_S") or 600)
@@ -76,6 +76,13 @@ def ping(state: dict[str, Any]) -> dict[str, Any] | None:
 def ensure(cwd: Path) -> dict[str, Any]:
     """The address of a background server of this build, started when there is none. {"url", "version", "reused",
     "stale"}: stale when an older build is kept because something is running in it."""
+    home = auth.home()
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with filelock.hold(home / "web-start.lock"):
+        return _ensure(cwd)
+
+
+def _ensure(cwd: Path) -> dict[str, Any]:
     from freehand import __version__
     build = build_id()
     state = read_state()
@@ -98,7 +105,8 @@ def ensure(cwd: Path) -> dict[str, Any]:
         end = time.time() + 10
         while time.time() < end and ping(state) is not None:
             time.sleep(0.1)
-    auth.home().mkdir(parents=True, exist_ok=True, mode=0o700)
+        if ping(state) is not None:
+            raise RuntimeError("The previous Freehand Web server did not shut down.")
     log_path = auth.home() / "web.log"
     try:
         if log_path.exists() and log_path.stat().st_size > 5_000_000:
@@ -108,8 +116,11 @@ def ensure(cwd: Path) -> dict[str, Any]:
     log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(log_fd, "ab") as log:
         prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "freehand"]
+        # The background server must outlive the app or the terminal that starts it.
+        options = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+                   if os.name == "nt" else {"start_new_session": True})
         subprocess.Popen([*prefix, "web", "--daemon"], cwd=str(cwd), stdin=subprocess.DEVNULL,
-                         stdout=log, stderr=log, start_new_session=True)   # its own session: it outlives the app
+                         stdout=log, stderr=log, **options)
     end = time.time() + START_TIMEOUT_S
     while time.time() < end:
         state = read_state()
@@ -136,14 +147,15 @@ def serve(cwd: Path) -> int:
              "version": __version__, "started": time.time()}
     path = state_path()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps(state))
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
-    os.chmod(path, 0o600)
+    state_lock = path.with_suffix(".lock")
+    try:
+        with filelock.hold(state_lock):
+            privatefile.write_private(path, json.dumps(state))
+    except OSError:
+        httpd.server_close()
+        raise
+
+    hub.active = time.time()  # The idle timeout starts once the server has an advertised address.
 
     def watch() -> None:
         while True:
@@ -164,7 +176,8 @@ def serve(cwd: Path) -> int:
             if c.worker:
                 c.worker.join(15)
         httpd.server_close()
-        current = read_state()
-        if current and current.get("pid") == os.getpid():
-            path.unlink(missing_ok=True)
+        with filelock.hold(state_lock):
+            current = read_state()
+            if current and current.get("pid") == os.getpid():
+                path.unlink(missing_ok=True)
     return 0

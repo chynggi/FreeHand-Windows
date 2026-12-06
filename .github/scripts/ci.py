@@ -10,7 +10,7 @@ import sys
 
 
 CHECKS = ('scope', 'quality', 'core', 'browser', 'runtime-python39', 'install-script', 'desktop-dependencies',
-          'windows-headless')
+          'windows-headless', 'windows-desktop')
 
 
 def documentation(path):

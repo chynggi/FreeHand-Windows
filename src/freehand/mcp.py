@@ -33,6 +33,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -67,25 +68,67 @@ def describe(spec: dict[str, Any]) -> str:
 
 
 # ---- transports --------------------------------------------------------------------------------------------------- #
+
+def _windows_stdio(argv: list[str], env: dict[str, str], cwd: str | None) -> tuple[Any, Any, Any, Any]:
+    from freehand.runtime import winprocess
+
+    cwd = str(Path(cwd or os.getcwd()).resolve())
+    env = {key.upper(): value for key, value in env.items()}
+    configured = Path(argv[0])
+    if configured.parent != Path(".") or configured.drive or "/" in argv[0] or "\\" in argv[0]:
+        candidates = [Path(cwd) / configured]
+    else:
+        candidates = [Path(folder) / configured for folder in os.get_exec_path(env) if Path(folder).is_absolute()]
+    for candidate in candidates:
+        executable = candidate if candidate.suffix else candidate.with_suffix(".exe")
+        if executable.is_file() and executable.suffix.lower() in {".exe", ".com"}:
+            break
+    else:
+        raise FileNotFoundError("specify a Windows executable (.exe or .com) directly")
+
+    with ExitStack() as server, ExitStack() as client:
+        def pipe(read_end: ExitStack, write_end: ExitStack) -> tuple[Any, Any]:
+            reader, writer = os.pipe()
+            return (read_end.enter_context(os.fdopen(reader, "rb")),
+                    write_end.enter_context(os.fdopen(writer, "wb", buffering=0)))
+
+        input_reader, stdin = pipe(server, client)
+        stdout, output_writer = pipe(client, server)
+        stderr, error_writer = pipe(client, server)
+        proc = winprocess.start_stdio([str(executable), *argv[1:]], cwd=cwd, env=env,
+                                      stdin=input_reader, stdout=output_writer, stderr=error_writer)
+        client.pop_all()
+        return proc, stdin, stdout, stderr
+
+
 class Stdio:
     """A server started as a process: one JSON message per line, in and out."""
 
-    def __init__(self, spec: dict[str, Any]) -> None:
+    def __init__(self, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> None:
         env = {**os.environ, **{str(k): expand(v) for k, v in (spec.get("env") or {}).items()}}
         argv = [str(spec["command"]), *map(str, spec.get("args") or [])]
+        self.windows = os.name == "nt"
+        self.timeout = timeout
+        self.writer: threading.Thread | None = None
         try:
-            self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                         env=env, cwd=spec.get("cwd") or None)
-        except OSError as exc:
-            raise McpError(f"could not start `{' '.join(argv)}` ({exc.strerror or exc})") from None
+            if self.windows:
+                self.proc, self.stdin, self.stdout, self.stderr = _windows_stdio(argv, env, spec.get("cwd"))
+            else:
+                self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                             stderr=subprocess.PIPE, env=env, cwd=spec.get("cwd") or None)
+                self.stdin, self.stdout, self.stderr = self.proc.stdin, self.proc.stdout, self.proc.stderr
+        except (OSError, ValueError) as exc:
+            raise McpError(f"could not start `{' '.join(argv)}` ({getattr(exc, 'strerror', None) or exc})") from None
         self.inbox: queue.Queue[Any] = queue.Queue()
         self.errors: deque[str] = deque(maxlen=40)
-        threading.Thread(target=self._read, daemon=True).start()
-        threading.Thread(target=self._drain, daemon=True).start()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.error_reader = threading.Thread(target=self._drain, daemon=True)
+        self.reader.start()
+        self.error_reader.start()
 
     def _read(self) -> None:
-        assert self.proc.stdout is not None
-        for raw in self.proc.stdout:
+        assert self.stdout is not None
+        for raw in self.stdout:
             line = raw.decode("utf-8", "replace").strip()
             if not line:
                 continue
@@ -100,8 +143,8 @@ class Stdio:
         self.inbox.put(None)
 
     def _drain(self) -> None:
-        assert self.proc.stderr is not None
-        for raw in self.proc.stderr:
+        assert self.stderr is not None
+        for raw in self.stderr:
             self.errors.append(raw.decode("utf-8", "replace").rstrip())
 
     def said(self) -> str:
@@ -109,11 +152,32 @@ class Stdio:
         return f"; it said:\n{tail[-2000:]}" if tail else ""
 
     def send(self, message: dict[str, Any]) -> None:
-        assert self.proc.stdin is not None
+        assert self.stdin is not None
+        data = (json.dumps(message) + "\n").encode("utf-8")
+        if self.windows:
+            errors: list[OSError] = []
+
+            def write() -> None:
+                remaining = memoryview(data)
+                try:
+                    while remaining:
+                        remaining = remaining[self.stdin.write(remaining):]
+                except OSError as exc:
+                    errors.append(exc)
+
+            self.writer = threading.Thread(target=write, daemon=True)
+            self.writer.start()
+            self.writer.join(self.timeout)
+            if self.writer.is_alive():
+                raise McpError(f"the server did not take its input in {self.timeout:g} seconds")
+            if errors:
+                self.error_reader.join(min(self.timeout, 0.1))
+                raise McpError("the server stopped" + self.said())
+            return
         try:
-            self.proc.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
-            self.proc.stdin.flush()
-        except (BrokenPipeError, OSError):
+            self.stdin.write(data)
+            self.stdin.flush()
+        except OSError:
             raise McpError("the server stopped" + self.said()) from None
 
     def receive(self, timeout: float) -> dict[str, Any]:
@@ -126,13 +190,32 @@ class Stdio:
                 self.proc.wait(min(timeout, 0.1))
             except subprocess.TimeoutExpired:
                 raise McpError("the server closed its output before replying" + self.said()) from None
+            self.error_reader.join(min(timeout, 0.1))
             raise McpError(f"the server stopped (exit status {self.proc.returncode})" + self.said())
         return message
 
     def close(self) -> None:
+        if self.windows:
+            try:
+                if self.writer is not None and self.writer.is_alive():
+                    self.proc.terminate_tree()
+                    self.writer.join(1)
+                self.stdin.close()
+                self.proc.wait(3)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            finally:
+                try:
+                    self.proc.terminate_tree()
+                finally:
+                    self.proc.close()
+                    for reader, stream in ((self.reader, self.stdout), (self.error_reader, self.stderr)):
+                        reader.join(1)
+                        stream.close()
+            return
         try:
-            if self.proc.stdin:
-                self.proc.stdin.close()
+            if self.stdin:
+                self.stdin.close()
             self.proc.wait(3)
         except (OSError, subprocess.TimeoutExpired):
             self.proc.kill()
@@ -206,7 +289,7 @@ class Http:
 class Client:
     def __init__(self, name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> None:
         self.name, self.timeout, self.n = name, timeout, 0
-        self.transport: Any = Http(spec) if spec.get("url") else Stdio(spec)
+        self.transport: Any = Http(spec) if spec.get("url") else Stdio(spec, timeout=timeout)
         if isinstance(self.transport, Http):
             self.transport.timeout = timeout
 
@@ -267,16 +350,25 @@ class Client:
         return self.request("tools/call", {"name": tool, "arguments": arguments})
 
 
-def _socket_path(name: str, spec: dict[str, Any]) -> Path:
-    """Stable Unix socket path for a persistent stdio server (changes when its command, args or env change)."""
+def _endpoint_identity(name: str, spec: dict[str, Any]) -> tuple[str, str]:
+    """Identify one server configuration, including its expanded environment."""
     sig = hashlib.sha256(json.dumps({
         "command": spec.get("command"), "args": spec.get("args") or [],
         "cwd": spec.get("cwd"), "env": {str(k): expand(v) for k, v in sorted((spec.get("env") or {}).items())},
     }, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:20], sig
+
+
+def _windows_endpoint_path(name: str, spec: dict[str, Any]) -> Path:
+    short, sig = _endpoint_identity(name, spec)
+    return auth.home() / "mcp" / f"{short}-{sig}.json"
+
+
+def _socket_path(name: str, spec: dict[str, Any]) -> Path:
+    short, sig = _endpoint_identity(name, spec)
     root = auth.home() / "mcp"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Unix socket paths are limited (~104 bytes on macOS), so keep the basename short.
-    short = re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:20]
     path = root / f"{short}-{sig}.sock"
     if len(os.fsencode(path)) > 96:
         path = Path(tempfile.gettempdir()) / f"fh-mcp-{os.getuid() if hasattr(os, 'getuid') else 0}-{sig}.sock"
@@ -305,7 +397,11 @@ def _sock_call(sock_path: Path, payload: dict[str, Any], timeout: float) -> dict
 
 
 def serve_daemon(name: str, spec: dict[str, Any], idle_s: float = DAEMON_IDLE_S) -> int:
-    """Keep one stdio MCP server alive behind a 0600 Unix domain socket until idle for *idle_s* seconds."""
+    """Keep one stdio MCP server alive until idle for *idle_s* seconds."""
+    if os.name == "nt":
+        from freehand import mcp_windows
+
+        return mcp_windows.serve(_windows_endpoint_path(name, spec), name, spec, idle_s)
     if not hasattr(socket, "AF_UNIX"):
         return 1
     sock_path = _socket_path(name, spec)
@@ -410,9 +506,14 @@ class PersistentClient:
 
 
 def open_client(name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> Any:
-    """Use PersistentClient when *spec* opts into persistent stdio mode on a POSIX host, else a fresh Client."""
-    if spec.get("persistent") and not spec.get("url") and hasattr(socket, "AF_UNIX"):
-        return PersistentClient(name, spec, timeout=timeout)
+    """Open the selected persistent or per-call transport."""
+    if spec.get("persistent") and not spec.get("url"):
+        if os.name == "nt":
+            from freehand import mcp_windows
+
+            return mcp_windows.PersistentClient(_windows_endpoint_path(name, spec), name, timeout)
+        if hasattr(socket, "AF_UNIX"):
+            return PersistentClient(name, spec, timeout=timeout)
     return Client(name, spec, timeout=timeout)
 
 
@@ -451,8 +552,18 @@ def result_text(result: dict[str, Any], save_dir: Path | None = None) -> str:
     return "\n".join(out)
 
 
-def note(names: list[str], command: str) -> str:
-    """What a session's first message says about the servers: their names, and how bash reaches them."""
+def note(names: list[str], command: str, command_shell: str = "bash") -> str:
+    """Show configured server names and how to reach them from the session's shell."""
+    if command_shell in {"pwsh", "powershell"}:
+        return ("<mcp_servers>\nMCP servers the person has set up, reached from PowerShell: "
+                f"{command} tools <server> lists tools and {command} tools <server> <tool> shows its schema. "
+                f"Pipe a JSON object as UTF-8 to {command} call <server> <tool> - to call it.\n"
+                + "\n".join(f"- {name}" for name in names) + "\n</mcp_servers>")
+    if command_shell == "cmd":
+        return ("<mcp_servers>\nMCP servers the person has set up, reached from CMD: "
+                f"{command} tools <server> lists tools and {command} tools <server> <tool> shows its schema. "
+                f"Pipe a JSON object as UTF-8 to {command} call <server> <tool> - to call it.\n"
+                + "\n".join(f"- {name}" for name in names) + "\n</mcp_servers>")
     return ("<mcp_servers>\nMCP servers the person has set up, reached from bash: "
             f"`{command} tools <server>` lists a server's tools, `{command} tools <server> <tool>` shows one with its "
             f"input schema, and `{command} call <server> <tool> '<JSON arguments>'` calls it.\n"

@@ -63,15 +63,16 @@ npm run test:updates
 
 ## Platform targets
 
-- CLI: macOS and Linux, including Linux under WSL2. Native Windows supports `doctor` and fresh `-p` sessions with
-  Git Bash, as described in [Native Windows](usage.md#native-windows).
-- Web: macOS and Linux, including Linux under WSL2.
+- CLI: macOS and Linux, including Linux under WSL2. Native Windows supports the interactive terminal and fresh
+  `-p` sessions with Git Bash, as described in [Native Windows](usage.md#native-windows).
+- Web: macOS, Linux (including WSL2) and native Windows. The Windows integrated terminal uses ConPTY and Git Bash.
 - Desktop: macOS Apple Silicon/Intel and Linux x64; the release matrix uses native macOS runners and Ubuntu 24.04.
   Linux outputs are AppImage, deb and x86_64 RPM (for Fedora). The Ubuntu runner installs `rpm` and `xz-utils`
   for RPM packaging. All three formats are kept as workflow artifacts and, when `publish` is enabled, uploaded
   to the draft GitHub release. This does not create a dnf repository. Other Linux distributions are not tested
   by this matrix; Linux ARM64 desktop packages and WSL2 desktop GUI builds are not covered.
-  Native Windows desktop: **coming soon**.
+  This fork's Windows x64 CI builds an NSIS installer and tests the installed app against an offline model.
+  Download `Freehand-windows-x64` from a successful run. A signed Windows release is coming soon.
 
 A configured workflow is not evidence that a signed installer has shipped. See
 [desktop/README.md](../desktop/README.md) for signing, notarization and update-feed requirements.

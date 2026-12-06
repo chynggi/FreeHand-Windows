@@ -126,7 +126,7 @@ def test_one_required_result_checks_skips_and_failures_without_skipping_the_work
     result = job(source, "result")
     assert "name: CI result" in result and "if: always()" in result
     checks = re.findall(r"^  ([\w-]+):$", source.split("jobs:", 1)[1], re.MULTILINE)
-    needs = re.search(r"needs: \[([^]]+)\]", result).group(1).split(", ")
+    needs = re.split(r",\s*", re.search(r"needs: \[([^]]+)\]", result).group(1))
     assert set(needs) == set(checks) - {"result"}
     assert "toJSON(needs)" in result and "ci.py result" in result
     for name in set(needs) - {"scope", "quality"}:
@@ -146,8 +146,9 @@ def test_packaging_uses_validated_sources_and_smoke_tests_the_native_bundle_inst
     assert "pytest" not in package and "pyflakes" not in package
     for command in ("npm_audit.py", "npm run test:build-deps", "npm run bundle:cli", "npx electron-builder"):
         assert command in package
-    bundle = (ROOT / "desktop" / "scripts" / "bundle-cli.sh").read_text()
-    assert 'FREEHAND_HOME="$(mktemp -d)" desktop/runtime/freehand/freehand --version' in bundle
+    bundle = (ROOT / "desktop" / "scripts" / "bundle-cli.js").read_text()
+    assert 'fs.mkdtempSync(' in bundle
+    assert '["--version"], { ...process.env, FREEHAND_HOME: home }' in bundle
 
 
 def test_desktop_publishing_joins_all_platforms_and_never_lets_builders_upload():

@@ -95,6 +95,20 @@ async function check() {
   accessible.delete("/resources/freehand/freehand");
   assert.equal(cli(), "/installed/freehand");
 
+  context.path = path.win32;
+  context.__dirname = "C:\\repo\\desktop";
+  context.process.platform = "win32";
+  context.process.resourcesPath = "C:\\resources";
+  context.process.env.PATH = "C:\\installed";
+  accessible.add("C:\\repo\\.venv\\Scripts\\freehand.exe");
+  accessible.add("C:\\resources\\freehand\\freehand.exe");
+  accessible.add("C:\\installed\\freehand.exe");
+  assert.equal(cli(), "C:\\repo\\.venv\\Scripts\\freehand.exe");
+  context.app.isPackaged = true;
+  assert.equal(cli(), "C:\\resources\\freehand\\freehand.exe");
+  accessible.delete("C:\\resources\\freehand\\freehand.exe");
+  assert.equal(cli(), "C:\\installed\\freehand.exe");
+
   let setShortcuts, remembered;
   const shortcuts = vm.createContext({ trusted: () => true, buildMenu() {},
     remember(value) { remembered = value; }, ipcMain: { handle(name, handler) {

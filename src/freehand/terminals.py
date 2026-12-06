@@ -17,20 +17,26 @@ from typing import Any
 
 class Terminal:
     def __init__(self, cwd: Path, owner: str) -> None:
-        if os.name != "posix":
-            raise ValueError("Integrated terminals currently require macOS or Linux.")
-        import fcntl
-        import termios
         self.id, self.owner, self.cwd, self.name = uuid.uuid4().hex, owner, str(cwd), ""
         self.lock = threading.Lock()
         self.output, self.offset = "", 0
         self.started = time.time()
+        env = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
+        self._windows = None
+        if os.name == "nt":
+            from freehand.windows_terminal import WindowsTerminal
+
+            self._windows = WindowsTerminal(cwd, env)
+            self.process = self._windows.process
+            threading.Thread(target=self._read_windows, daemon=True, name="freehand-terminal").start()
+            return
+        import fcntl
+        import termios
         self.fd, slave = os.openpty()
         try:
             os.set_blocking(self.fd, False)
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
             shell = os.environ.get("SHELL") or "/bin/bash"
-            env = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
             command = ([sys.executable, "__terminal__", shell] if getattr(sys, "frozen", False)
                        else [sys.executable, "-m", "freehand.terminal_child", shell])
             self.process = subprocess.Popen(command, cwd=cwd, stdin=slave, stdout=slave, stderr=slave,
@@ -53,16 +59,30 @@ class Terminal:
                     continue
                 if not data:
                     break
-                with self.lock:
-                    self.output += decoder.decode(data)
-                    cut = max(0, len(self.output) - 1_000_000)
-                    self.output = self.output[cut:]
-                    self.offset += cut
+                self._append(decoder.decode(data))
         except OSError:
             pass
         finally:
             self.process.wait()
             os.close(self.fd)
+
+    def _append(self, text: str) -> None:
+        with self.lock:
+            self.output += text
+            cut = max(0, len(self.output) - 1_000_000)
+            self.output = self.output[cut:]
+            self.offset += cut
+
+    def _read_windows(self) -> None:
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        try:
+            while data := self._windows.read(16384):
+                self._append(decoder.decode(data))
+        except OSError:
+            pass
+        finally:
+            self._append(decoder.decode(b"", final=True))
+            self._windows.close_reader()
 
     def read(self, after: int = 0) -> dict[str, Any]:
         with self.lock:
@@ -76,6 +96,9 @@ class Terminal:
         data = text.encode()
         if len(data) > 65536:
             raise ValueError("Terminal input is limited to 64 KB.")
+        if self._windows is not None:
+            self._windows.write(data)
+            return
         deadline = time.monotonic() + 2
         while data:
             if time.monotonic() >= deadline:
@@ -88,14 +111,21 @@ class Terminal:
                 raise ValueError("This terminal has closed.") from None
 
     def resize(self, rows: int, cols: int) -> None:
+        rows, cols = max(2, min(rows, 200)), max(10, min(cols, 500))
+        if self._windows is not None:
+            self._windows.resize(rows, cols)
+            return
         import fcntl
         import termios
         if self.process.poll() is None:
             fcntl.ioctl(self.fd, termios.TIOCSWINSZ,
-                        struct.pack("HHHH", max(2, min(rows, 200)), max(10, min(cols, 500)), 0, 0))
+                        struct.pack("HHHH", rows, cols, 0, 0))
             os.killpg(self.process.pid, signal.SIGWINCH)
 
     def close(self) -> None:
+        if self._windows is not None:
+            self._windows.close()
+            return
         if self.process.poll() is not None:
             return
         try:
