@@ -33,6 +33,46 @@ ChatGPT, paste an OpenAI or an Anthropic API key, or how to set up a gateway or 
 until one is there; a pasted key is typed unseen and kept in `~/.freehand/auth.json` only. `/login` brings the same
 list back at any time.
 
+## Native Windows
+
+Install [Git for Windows](https://gitforwindows.org/) and use native Windows Python 3.10 or later. From a checkout
+of the fork, install the package in your Windows Python environment and check the detected Bash path.
+
+```powershell
+python -m pip install .
+python -m freehand doctor
+```
+
+Start `freehand` from Command Prompt, Windows PowerShell 5.1, PowerShell 7, or Git Bash. The agent runs its commands
+with Git Bash in each case. Freehand searches for Git for Windows on `PATH` and in its standard install directories.
+For a custom installation, set `FREEHAND_BASH` to the full path of its `bin\bash.exe`.
+
+Set `OPENAI_API_KEY` for the default provider, or set `ANTHROPIC_API_KEY` and select `--provider anthropic`.
+For an authenticated Chat Completions endpoint, set the variable passed to `--api-key-env`. For example, with
+a local Chat Completions endpoint and the model it serves, use the following commands.
+
+```powershell
+python -m freehand -p "Summarize this directory"
+python -m freehand -p "Summarize this directory" --provider openai-chat --api-base http://127.0.0.1:8080/v1 --model local
+```
+
+Redirected standard input and output use UTF-8. In Windows PowerShell 5.1, set `$OutputEncoding` when sending
+non-ASCII text through the pipeline to `-p -`.
+
+```powershell
+$savedEncoding = $OutputEncoding
+try {
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    Get-Content -Raw -Encoding UTF8 .\task.txt | python -m freehand -p - --json
+} finally {
+    $OutputEncoding = $savedEncoding
+}
+```
+
+Native Windows support covers fresh `-p` sessions and `doctor`. Use a separate `FREEHAND_HOME` if your usual profile
+configures hooks or MCP servers. Interactive sessions, session resume, `freehand login`, Web, and Desktop are
+available through their respective supported macOS and Linux paths.
+
 ## Providers
 
 | Provider | Flag | Credentials |

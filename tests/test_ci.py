@@ -139,6 +139,25 @@ def test_gate_and_workflow_account_for_the_same_jobs():
     assert set(re.findall(r'^  ([\w-]+):$', source, re.MULTILINE)) == {*ci.CHECKS, 'result'}
 
 
+def test_windows_headless_is_a_required_check_for_full_ci():
+    name = 'windows-headless'
+    assert name in ci.CHECKS
+    missing = results()
+    del missing[name]
+    assert ci.failures(missing)
+    for result in ('failure', 'skipped'):
+        needs = results()
+        needs[name]['result'] = result
+        assert ci.failures(needs) == [f'{name}: {result}']
+    docs = results('false')
+    docs[name]['result'] = 'skipped'
+    assert ci.failures(docs) == []
+    source = (ROOT / '.github/workflows/ci.yml').read_text()
+    job, result_job = source.split('\n  windows-headless:\n', 1)[1].split('\n  result:\n', 1)
+    assert 'runs-on: windows-latest' in job and 'tests/test_windows_headless.py' in job
+    assert any('windows-headless' in line for line in result_job.splitlines() if 'needs:' in line)
+
+
 @pytest.mark.parametrize('value', ['0/3', '4/3', '1/0', '-1/3', 'one/3', '1', '1/2/3', ''])
 def test_invalid_shards_are_usage_errors(value):
     with pytest.raises(argparse.ArgumentTypeError, match='INDEX/COUNT'):
@@ -159,7 +178,7 @@ def test_core_and_browser_jobs_dump_thread_stacks_when_a_test_stalls():
 
 def test_browser_factories_use_the_shared_binary_dependency():
     for path in (ROOT / 'tests').glob('test_*.py'):
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_bytes())
         for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)):
             factories = [node for node in ast.walk(function) if isinstance(node, ast.Call) and (
                 isinstance(node.func, ast.Name) and node.func.id == 'CDPPage' or

@@ -325,3 +325,88 @@ def test_windows_cli_first_run_and_invalid_stdin(tmp_path, cli_env):
     result = cli_run(tmp_path, cli_env, "-p", "-", "--json", input=b"\xff")
     assert result.returncode == 2 and b"UTF-8" in result.stderr
     assert json.loads(result.stdout)["status"] == "error"
+
+
+@pytest.mark.parametrize("shell", ["cmd", "powershell", "pwsh", "bash"])
+def test_windows_starts_from_four_shells(tmp_path, cli_env, shell):
+    model = FakeResponses([[call("bash", 1, command="printf yes > ran")], [say("done")]])
+    cli_env["FREEHAND_TEST_PYTHON"] = Path(sys.executable).as_posix() if shell == "bash" else sys.executable
+
+    def invoke(command):
+        if shell == "cmd":
+            args = ["cmd.exe", "/d", "/c", f'call "%FREEHAND_TEST_PYTHON%" -m freehand {command}']
+        elif shell == "bash":
+            args = [cli_env["FREEHAND_BASH"], "-lc", f'"$FREEHAND_TEST_PYTHON" -m freehand {command}']
+        else:
+            script = f"& $env:FREEHAND_TEST_PYTHON -m freehand {command}; exit $LASTEXITCODE"
+            args = [shell + ".exe", "-NoProfile", "-NonInteractive", "-Command", script]
+        # Use cmd's own command string parsing for the text following /c.
+        cmdline = f"{subprocess.list2cmdline(args[:-1])} {args[-1]}" if shell == "cmd" else args
+        return subprocess.run(cmdline, cwd=tmp_path, env=cli_env, capture_output=True, timeout=25)
+
+    try:
+        cli_settings(cli_env, api_base=model.url, model="fake", auth="none")
+        doctor = invoke("doctor")
+        assert doctor.returncode == 0 and b"doctor (win32," in doctor.stdout, doctor.stderr
+        run = invoke("-p task")
+        assert run.returncode == 0 and run.stdout.strip() == b"done", run.stderr
+        assert (tmp_path / "ran").read_text() == "yes"
+    finally:
+        model.close()
+
+
+def test_windows_console_ctrl_c(tmp_path, cli_env):
+    child = """\
+import os, subprocess, sys, time
+grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+with open('pids.tmp', 'w') as output:
+    output.write(f'{os.getpid()} {grandchild.pid}')
+os.replace('pids.tmp', 'ready')
+time.sleep(60)
+"""
+    console = """\
+import _winapi, ctypes, subprocess, sys, time
+from ctypes import wintypes
+from pathlib import Path
+
+# Windows sends Ctrl+C to the console, including this supervisor. Only the CLI should handle it.
+callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)(lambda code: True)
+kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+assert kernel.SetConsoleCtrlHandler(callback, True)
+cli = subprocess.Popen([sys.executable, '-m', 'freehand', '-p', 'interrupt task'])
+ready = Path('ready')
+handles = []
+try:
+    deadline = time.monotonic() + 12
+    while not ready.exists() and time.monotonic() < deadline:
+        assert cli.poll() is None
+        time.sleep(0.02)
+    handles = [_winapi.OpenProcess(0x00100000, False, int(pid)) for pid in ready.read_text().split()]
+    deadline = time.monotonic() + 5
+    assert kernel.GenerateConsoleCtrlEvent(0, 0)
+    assert cli.wait(timeout=5) == 130
+    for handle in handles:
+        assert _winapi.WaitForSingleObject(handle, max(0, int((deadline - time.monotonic()) * 1000))) == 0
+    print('Ctrl+C: exit 130; process tree stopped')
+finally:
+    if cli.poll() is None:
+        cli.kill()
+        cli.wait()
+    for handle in handles:
+        _winapi.CloseHandle(handle)
+"""
+    (tmp_path / "child.py").write_text(child, encoding="utf-8")
+    (tmp_path / "console.py").write_text(console, encoding="utf-8")
+    command = f"{shlex.quote(Path(sys.executable).as_posix())} child.py; exit $?"
+    model = FakeResponses([[call("bash", 1, command=command, timeout_s=40)], [say("next succeeded")]])
+    try:
+        cli_settings(cli_env, api_base=model.url, model="fake", auth="none")
+        startup = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE)
+        run = subprocess.run([sys.executable, "console.py"], cwd=tmp_path, env=cli_env, capture_output=True,
+                             startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=25)
+        assert run.returncode == 0, (run.stdout, run.stderr)
+        assert b"Ctrl+C: exit 130; process tree stopped" in run.stdout
+        following = cli_run(tmp_path, cli_env, "-p", "next task")
+        assert following.returncode == 0 and following.stdout.strip() == b"next succeeded"
+    finally:
+        model.close()
