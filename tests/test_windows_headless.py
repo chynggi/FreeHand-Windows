@@ -1,7 +1,9 @@
 """Native Windows coverage. The process and CLI tests use real Git Bash and an offline model."""
+import json
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -9,6 +11,7 @@ import time
 import pytest
 
 from freehand.runtime import shellenv
+from fakes import FakeResponses, call, say
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="requires native Windows")
 
@@ -218,3 +221,107 @@ def test_windows_bash_timeout_or_cancel(tmp_path, bash, monkeypatch, mode):
             worker.join(5)
         for handle in handles:
             _winapi.CloseHandle(handle)
+
+
+@pytest.fixture
+def cli_env(tmp_path, bash):
+    home = tmp_path / "한글 🔧 홈"
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items()
+           if k.upper() not in {"PYTHONUTF8", "PYTHONIOENCODING", "OPENAI_API_KEY", "FREEHAND_SESSION",
+                                "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}}
+    return {**env, "FREEHAND_HOME": str(home), "FREEHAND_BASH": bash, "NO_PROXY": "127.0.0.1"}
+
+
+def cli_run(cwd, env, *args, input=None):
+    return subprocess.run([sys.executable, "-m", "freehand", *args], cwd=cwd, env=env,
+                          input=input, capture_output=True, timeout=20)
+
+
+def cli_settings(env, **settings):
+    (Path(env["FREEHAND_HOME"]) / "config.json").write_text(json.dumps(settings), encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode", ["argument", "stdin", "json"])
+def test_windows_cli_headless(tmp_path, cli_env, mode):
+    output = "결과 🔧"
+    prompt = "한글로 시작 🐚"
+    model = FakeResponses([[call("bash", 1, command="printf 'tool 한글' > '작업 이름.txt'; cat '작업 이름.txt'")],
+                           [say(output)]])
+    try:
+        cli_settings(cli_env, api_base=model.url, model="fake", auth="none", hooks={}, mcp_servers={})
+        args = ["-p", "-" if mode == "stdin" else prompt]
+        if mode == "json":
+            args.append("--json")
+        result = cli_run(tmp_path, cli_env, *args, input=prompt.encode() if mode == "stdin" else None)
+        assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+        assert (tmp_path / "작업 이름.txt").read_text(encoding="utf-8") == "tool 한글"
+        assert len(model.requests) == 2 and prompt in str(model.requests[0]["input"])
+        assert "tool 한글" in str(model.requests[1]["input"])
+        if mode == "json":
+            events = [json.loads(line) for line in result.stdout.decode("utf-8").splitlines()]
+            assert events[-1]["type"] == "result" and events[-1]["summary"] == output
+            assert output.encode() in result.stdout
+        else:
+            assert result.stdout.decode("utf-8").strip() == output
+    finally:
+        model.close()
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("missing", "Git Bash not found"), ("invalid", "FREEHAND_BASH"), ("hook", "hooks"), ("mcp", "MCP"),
+    ("resume", "new session"), ("continue", "new session"), ("fork", "new session"),
+    ("bare", "freehand -p"), ("web", "freehand -p"),
+])
+def test_windows_cli_preflight(tmp_path, cli_env, case, expected):
+    model = FakeResponses([])
+    try:
+        settings = {"api_base": model.url, "model": "fake", "auth": "none"}
+        args = ["-p", "task", "--json"]
+        if case == "missing":
+            for key in ("FREEHAND_BASH", "PATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "LOCALAPPDATA"):
+                cli_env.pop(key, None)
+        elif case == "invalid":
+            cli_env["FREEHAND_BASH"] = "bash.exe"
+        elif case == "hook":
+            settings["hooks"] = {"pre_bash": ["exit 1"]}
+        elif case == "mcp":
+            settings["mcp_servers"] = {"example": {"command": "fake"}}
+        elif case in {"resume", "continue", "fork"}:
+            args.append("--" + case)
+        elif case in {"bare", "web"}:
+            args = ["web"] if case == "web" else []
+        cli_settings(cli_env, **settings)
+        result = cli_run(tmp_path, cli_env, *args)
+        assert result.returncode == 2 and expected in result.stderr.decode("utf-8")
+        assert not list((Path(cli_env["FREEHAND_HOME"]) / "sessions").glob("*"))
+        assert not model.requests
+        if "--json" in args:
+            events = [json.loads(line) for line in result.stdout.decode("utf-8").splitlines()]
+            assert len(events) == 1 and events[0]["type"] == "result" and events[0]["status"] == "error"
+    finally:
+        model.close()
+
+
+def test_windows_doctor(tmp_path, cli_env):
+    cli_env["HTTPS_PROXY"] = "http://synthetic:synthetic-password@localhost:1234"
+    (Path(cli_env["FREEHAND_HOME"]) / "auth.json").write_text("{}", encoding="utf-8")
+    result = cli_run(tmp_path, cli_env, "doctor")
+    assert result.returncode == 0
+    output = result.stdout.decode("utf-8")
+    assert "✓" in output and cli_env["FREEHAND_BASH"] in output
+    assert "OPENAI_API_KEY" in output and "chmod" not in output and "synthetic-password" not in output
+    cli_env["FREEHAND_BASH"] = "bad path"
+    result = cli_run(tmp_path, cli_env, "doctor")
+    assert result.returncode == 1 and "FREEHAND_BASH" in result.stdout.decode("utf-8")
+    for flag in ("--help", "--version"):
+        assert cli_run(tmp_path, cli_env, flag).returncode == 0
+
+
+def test_windows_cli_first_run_and_invalid_stdin(tmp_path, cli_env):
+    result = cli_run(tmp_path, cli_env, "-p", "task", "--json")
+    assert result.returncode == 2 and b"OPENAI_API_KEY" in result.stderr and b"freehand login" not in result.stderr
+    assert json.loads(result.stdout)["status"] == "error"
+    result = cli_run(tmp_path, cli_env, "-p", "-", "--json", input=b"\xff")
+    assert result.returncode == 2 and b"UTF-8" in result.stderr
+    assert json.loads(result.stdout)["status"] == "error"
