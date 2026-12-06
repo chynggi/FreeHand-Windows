@@ -27,6 +27,8 @@ def test_windows_powershell_round_trip_and_resume_keep_the_shell(tmp_path, kind,
         "Set-Content -LiteralPath '한글 결과.txt' -Value '문장' -Encoding UTF8\n"
         "[Console]::Error.WriteLine('표준 오류')\n"
         "Write-Output \"major=$($PSVersionTable.PSVersion.Major)\"\n"
+        f"$long = '{'한' * 14000}'\n"
+        "Write-Output \"length=$($long.Length)\"\n"
         f"& {native} -c 'raise SystemExit(7)'\n"
         "exit $LASTEXITCODE"
     )
@@ -52,6 +54,7 @@ def test_windows_powershell_round_trip_and_resume_keep_the_shell(tmp_path, kind,
         assert "Tool: powershell." in model.requests[0]["instructions"]
         output = next(item["output"] for item in model.requests[1]["input"] if item.get("type") == "function_call_output")
         assert "표준 오류" in output and f"major={major}" in output and "[exit 7" in output
+        assert "length=14000" in output
     finally:
         model.close()
 
@@ -84,5 +87,79 @@ def test_windows_cmd_batch_round_trip_through_the_cli(tmp_path):
         output = next(item["output"] for item in model.requests[1]["input"] if item.get("type") == "function_call_output")
         assert all(fragment in output for fragment in ("one & two", "loop-first", "loop-second", "stderr marker"))
         assert "[exit 8" in output
+    finally:
+        model.close()
+
+
+@pytest.mark.parametrize("kind", ["pwsh", "powershell", "cmd"])
+def test_windows_native_shell_cancel_reaps_the_command_tree(tmp_path, kind):
+    import _winapi
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+
+    from freehand.runtime.agent import Agent, Cancelled
+
+    directory = tmp_path / "session"
+    directory.mkdir()
+    (directory / "config.json").write_text(json.dumps({"command_shell": kind, "workdir": str(tmp_path)}),
+                                           encoding="utf-8")
+    (tmp_path / "worker.py").write_text(
+        "import os, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "Path('ready.tmp').write_text(f'{os.getpid()} {child.pid}')\n"
+        "os.replace('ready.tmp', 'ready')\n"
+        "time.sleep(60)\n", encoding="utf-8")
+    agent = Agent(directory)
+    agent.load_config()
+    command = (f'"{sys.executable}" worker.py' if kind == "cmd"
+               else f"& {quote_powershell(sys.executable)} worker.py")
+    ready = tmp_path / "ready"
+    handles = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        run = pool.submit(agent.tool_bash, {"command": command, "timeout_s": 30}, 1)
+        try:
+            deadline = time.monotonic() + 12
+            while not ready.is_file() and not run.done() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert ready.is_file(), "the native command did not start its child processes"
+            for pid in ready.read_text(encoding="utf-8").split():
+                handles.append(_winapi.OpenProcess(0x00100000, False, int(pid)))
+            agent.cancel()
+            with pytest.raises(Cancelled):
+                run.result(timeout=8)
+            for handle in handles:
+                assert _winapi.WaitForSingleObject(handle, 3000) == 0
+        finally:
+            if not run.done():
+                agent.cancel()
+            for handle in handles:
+                _winapi.CloseHandle(handle)
+
+
+def test_windows_web_uses_the_selected_native_shell_from_settings(tmp_path, monkeypatch):
+    from freehand import control, session
+
+    home = tmp_path / "home"
+    work = tmp_path / "web project"
+    home.mkdir()
+    work.mkdir()
+    monkeypatch.setenv("FREEHAND_HOME", str(home))
+    model = FakeResponses([[call("cmd", 1, command="echo browser command")], [say("Done.")]])
+    try:
+        session.save_setting("command_shell", "cmd")
+        session.save_setting("api_base", model.url)
+        session.save_setting("auth", "none")
+        session.save_setting("model", "fake")
+        session.save_setting("session_titles", "off")
+        session.set_trust(work, False)
+        directory = session.create(work, interactive=True, web=True)
+        ctl = control.Controller(directory, work)
+        assert ctl.send("Run a command.") == "started"
+        ctl.worker.join(30)
+        assert not ctl.worker.is_alive()
+        assert [tool["name"] for tool in model.requests[0]["tools"]] == ["cmd"]
+        output = next(item["output"] for item in model.requests[1]["input"] if item.get("type") == "function_call_output")
+        assert "browser command" in output and "[exit 0" in output
     finally:
         model.close()
