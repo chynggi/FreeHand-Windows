@@ -220,8 +220,12 @@ def _settings_lock() -> Iterator[None]:
 
 def _atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = (json.dumps(data, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
-    atomicfile.write_bytes(path, raw)
+    staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        staged.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        atomicfile.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def write_settings(data: dict[str, Any]) -> None:
