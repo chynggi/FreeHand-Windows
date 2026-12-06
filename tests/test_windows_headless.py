@@ -1,0 +1,527 @@
+"""Native Windows coverage. The process and CLI tests use real Git Bash and an offline model."""
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from freehand.runtime import shellenv
+from fakes import FakeResponses, call, say
+
+pytestmark = pytest.mark.skipif(os.name != "nt", reason="requires native Windows")
+
+
+def git_install(root: Path) -> Path:
+    for item in ("cmd/git.exe", "bin/bash.exe", "usr/bin/bash.exe"):
+        path = root / item
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    return root / "bin/bash.exe"
+
+
+def test_windows_bash_override(tmp_path):
+    override = tmp_path / "custom Bash" / "bash.exe"
+    override.parent.mkdir()
+    override.touch()
+    fallback = git_install(tmp_path / "Program Files" / "Git")
+    env = {"ProgramFiles": str(fallback.parents[2]), "FREEHAND_BASH": str(override)}
+    assert shellenv.resolve_windows_bash(env) == str(override)
+    assert shellenv.resolve_windows_bash({**env, "FREEHAND_BASH": ""}) == str(fallback)
+    for value in ("bash.exe", str(tmp_path / "missing" / "bash.exe")):
+        with pytest.raises(RuntimeError, match="FREEHAND_BASH"):
+            shellenv.resolve_windows_bash({**env, "FREEHAND_BASH": value})
+
+
+def test_windows_bash_discovery(tmp_path):
+    windows = tmp_path / "Windows"
+    system = windows / "System32"
+    store = tmp_path / "WindowsApps"
+    system.mkdir(parents=True)
+    store.mkdir()
+    (system / "bash.exe").touch()
+    (store / "git.exe").touch()
+    custom = git_install(tmp_path / "Custom Git")
+    env = {"PATH": os.pathsep.join((str(system), str(store), "", str(custom.parents[1] / "cmd"))),
+           "SystemRoot": str(windows)}
+    assert shellenv.resolve_windows_bash(env) == str(custom)
+    with pytest.raises(RuntimeError, match="FREEHAND_BASH"):
+        shellenv.resolve_windows_bash({**env, "FREEHAND_BASH": str(system / "bash.exe")})
+    with pytest.raises(RuntimeError, match="Git for Windows"):
+        shellenv.resolve_windows_bash({"PATH": str(system)})
+
+
+@pytest.fixture
+def bash():
+    return shellenv.resolve_windows_bash(os.environ)
+
+
+def test_windows_bash_command_round_trip(tmp_path, bash):
+    from freehand.runtime import winprocess
+
+    work = tmp_path / "한글 폴더"
+    work.mkdir()
+    python = shlex.quote(Path(sys.executable).as_posix())
+    command = ("test ! -t 0 && ! read -r line || exit 8\n"
+               "printf '%s\\n' '한글 \"quote\" \\path'\n"
+               "git --version\n"
+               f"{python} -c 'import sys; print(\"native stderr\", file=sys.stderr)'\n"
+               "printf done > '파일 이름.txt'\n")
+    log = tmp_path / "output"
+    for code in (0, 7):
+        with log.open("wb") as output:
+            proc = winprocess.start_bash([bash, "-lc", command + f"exit {code}"], cwd=str(work),
+                                         env=os.environ, output=output)
+            try:
+                assert proc.wait(10) == code
+            finally:
+                proc.close()
+        result = log.read_text(encoding="utf-8")
+        assert '한글 "quote" \\path' in result and "git version" in result and "native stderr" in result
+        assert (work / "파일 이름.txt").read_text() == "done"
+
+
+def test_windows_job_start_failure(tmp_path, bash, monkeypatch):
+    from freehand.runtime import winprocess
+
+    def fail(*args):
+        return False
+
+    monkeypatch.setattr(winprocess, "_create_process", fail)
+    with (tmp_path / "log").open("wb") as output, pytest.raises(OSError, match="Git Bash"):
+        winprocess.start_bash([bash, "-lc", "touch started"], cwd=str(tmp_path), env=os.environ, output=output)
+    assert not (tmp_path / "started").exists()
+
+
+def test_windows_bash_rejects_embedded_nul(tmp_path, bash):
+    from freehand.runtime import winprocess
+
+    with (tmp_path / "log").open("wb") as output:
+        with pytest.raises(ValueError, match="NUL"):
+            proc = winprocess.start_bash([bash, "-lc", "touch truncated\0; false"], cwd=str(tmp_path),
+                                         env=os.environ, output=output)
+            try:
+                proc.wait(5)
+            finally:
+                proc.close()
+    assert not (tmp_path / "truncated").exists()
+
+
+def test_windows_job_in_parent_job(tmp_path, bash):
+    from freehand.runtime import winprocess
+
+    script = ("import os, sys\n"
+              "from freehand.runtime.winprocess import start_bash\n"
+              "with open('inner.log', 'wb') as output:\n"
+              "    p = start_bash([sys.argv[1], '-lc', 'printf nested'],\n"
+              "                   cwd=os.getcwd(), env=os.environ, output=output)\n"
+              "    try: sys.exit(p.wait(10))\n"
+              "    finally: p.close()\n")
+    with (tmp_path / "outer.log").open("wb") as output:
+        outer = winprocess.start_bash([sys.executable, "-c", script, bash], cwd=str(tmp_path),
+                                      env=os.environ, output=output)
+        try:
+            assert outer.wait(15) == 0
+        finally:
+            outer.close()
+    assert (tmp_path / "inner.log").read_text() == "nested"
+
+
+def await_file(path, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        time.sleep(0.025)
+    pytest.fail(f"{path.name} was not produced")
+
+
+def test_windows_bash_leaves_detached_work_running(tmp_path, bash):
+    from freehand.runtime import winprocess
+
+    cmd = "nohup bash -c 'while [ ! -f release ]; do sleep 0.05; done; printf done > result' > task.log 2>&1 &"
+    with (tmp_path / "log").open("wb") as output:
+        proc = winprocess.start_bash([bash, "-lc", cmd], cwd=str(tmp_path), env=os.environ, output=output)
+        try:
+            assert proc.wait(5) == 0
+            assert not (tmp_path / "result").exists()
+        finally:
+            proc.close()
+            (tmp_path / "release").touch()
+    await_file(tmp_path / "result")
+
+
+def bash_agent(tmp_path, bash, monkeypatch):
+    from freehand.runtime.agent import Agent
+
+    monkeypatch.setenv("FREEHAND_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("FREEHAND_BASH", bash)
+    agent = Agent(tmp_path / "session")
+    agent.cfg["workdir"] = str(tmp_path)
+    return agent
+
+
+def test_bash_uses_parent_path_with_filtered_child_env(tmp_path, bash, monkeypatch):
+    agent = bash_agent(tmp_path, bash, monkeypatch)
+    monkeypatch.setenv("WINDOWS_TEST_TOKEN", "synthetic")
+    for policy in ({"exclude": ["FREEHAND_BASH", "WINDOWS_TEST_TOKEN"]}, {"inherit": "none"}):
+        agent.cfg["shell_environment_policy"] = policy
+        result = agent.tool_bash({"command": 'test -z "$FREEHAND_BASH$WINDOWS_TEST_TOKEN" && printf clean'}, 1)
+        assert result.startswith("clean\n[exit 0,")
+
+
+@pytest.mark.parametrize("mode", ["timeout", "cancel", "cancel_during_start"])
+def test_windows_bash_timeout_or_cancel(tmp_path, bash, monkeypatch, mode):
+    import _winapi
+    from freehand.runtime import winprocess
+    from freehand.runtime.agent import Cancelled
+
+    cancel = mode != "timeout"
+    release = threading.Event()
+    if mode == "cancel_during_start":
+        start = winprocess.start_bash
+
+        def start_then_wait_for_cancel(*args, **kwargs):
+            proc = start(*args, **kwargs)
+            release.wait(10)
+            return proc
+
+        monkeypatch.setattr(winprocess, "start_bash", start_then_wait_for_cancel)
+
+    agent = bash_agent(tmp_path, bash, monkeypatch)
+    script = ("import os, subprocess, sys, time\n"
+              "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+              "with open('pids.tmp', 'w') as f: f.write(f'{os.getpid()} {p.pid}')\n"
+              "os.replace('pids.tmp', 'ready')\n"
+              "time.sleep(60)\n")
+    (tmp_path / "child.py").write_text(script, encoding="utf-8")
+    command = f"{shlex.quote(Path(sys.executable).as_posix())} child.py; exit $?"
+    results = []
+
+    def run():
+        try:
+            results.append(agent.tool_bash({"command": command, "timeout_s": 30 if cancel else 4}, 1))
+        except Cancelled as error:
+            results.append(error)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    handles = []
+    try:
+        await_file(tmp_path / "ready")
+        for pid in (tmp_path / "ready").read_text().split():
+            handles.append(_winapi.OpenProcess(0x00100000, False, int(pid)))
+        deadline = time.monotonic() + (5 if cancel else 9)
+        if cancel:
+            agent.cancel()
+            agent.cancel()
+        release.set()
+        worker.join(5)
+        assert not worker.is_alive()
+        for handle in handles:
+            assert _winapi.WaitForSingleObject(handle, max(0, int((deadline - time.monotonic()) * 1000))) == 0
+        if cancel:
+            assert isinstance(results[0], Cancelled)
+        else:
+            assert "[killed after 4s timeout]" in results[0]
+            assert agent.tool_bash({"command": "printf next"}, 2).startswith("next\n[exit 0,")
+    finally:
+        release.set()
+        if worker.is_alive():
+            agent.cancel()
+            worker.join(5)
+        for handle in handles:
+            _winapi.CloseHandle(handle)
+
+
+def test_windows_cancel_wins_before_background_handoff(tmp_path, bash, monkeypatch):
+    import _winapi
+    from freehand.runtime.agent import Cancelled
+
+    agent = bash_agent(tmp_path, bash, monkeypatch)
+    (tmp_path / "worker.py").write_text(
+        "import os, time\nwith open('pid.tmp', 'w') as f: f.write(str(os.getpid()))\n"
+        "os.replace('pid.tmp', 'ready')\ntime.sleep(60)\n", encoding="utf-8")
+    python = shlex.quote(Path(sys.executable).as_posix())
+    command = (f"nohup {python} worker.py > worker.log 2>&1 &\n"
+               "while [ ! -f release-wrapper ]; do sleep 0.03; done")
+    cancel_started = threading.Event()
+    release_cancel = threading.Event()
+    stop = agent._stop_bash
+
+    def delayed_stop(proc):
+        if threading.current_thread() is canceler:
+            cancel_started.set()
+            release_cancel.wait(10)
+        stop(proc)
+
+    monkeypatch.setattr(agent, "_stop_bash", delayed_stop)
+    results = []
+
+    def run():
+        try:
+            agent.tool_bash({"command": command, "timeout_s": 15}, 1)
+        except Cancelled as error:
+            results.append(error)
+
+    runner = threading.Thread(target=run, daemon=True)
+    canceler = threading.Thread(target=agent.cancel, daemon=True)
+    runner.start()
+    handle = None
+    try:
+        await_file(tmp_path / "ready")
+        handle = _winapi.OpenProcess(0x00100001, False, int((tmp_path / "ready").read_text()))
+        canceler.start()
+        assert cancel_started.wait(5)
+        (tmp_path / "release-wrapper").touch()
+        runner.join(5)
+        assert not runner.is_alive() and results
+        assert _winapi.WaitForSingleObject(handle, 1000) == 0
+    finally:
+        (tmp_path / "release-wrapper").touch()
+        release_cancel.set()
+        if canceler.ident is not None:
+            canceler.join(5)
+        runner.join(5)
+        if handle is not None:
+            if _winapi.WaitForSingleObject(handle, 0) != 0:
+                _winapi.TerminateProcess(handle, 1)
+            _winapi.CloseHandle(handle)
+
+
+@pytest.fixture
+def cli_env(tmp_path, bash):
+    home = tmp_path / "한글 🔧 홈"
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items()
+           if k.upper() not in {"PYTHONUTF8", "PYTHONIOENCODING", "OPENAI_API_KEY", "FREEHAND_SESSION",
+                                "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}}
+    return {**env, "FREEHAND_HOME": str(home), "FREEHAND_BASH": bash, "NO_PROXY": "127.0.0.1"}
+
+
+def cli_run(cwd, env, *args, input=None):
+    return subprocess.run([sys.executable, "-m", "freehand", *args], cwd=cwd, env=env,
+                          input=input, capture_output=True, timeout=20)
+
+
+def cli_settings(env, **settings):
+    (Path(env["FREEHAND_HOME"]) / "config.json").write_text(json.dumps(settings), encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode", ["argument", "stdin", "json"])
+def test_windows_cli_headless(tmp_path, cli_env, mode):
+    output = "결과 🔧"
+    prompt = "한글로 시작 🐚"
+    model = FakeResponses([[call("bash", 1, command="printf 'tool 한글' > '작업 이름.txt'; cat '작업 이름.txt'")],
+                           [say(output)]])
+    try:
+        cli_settings(cli_env, api_base=model.url, model="fake", auth="none", hooks={}, mcp_servers={})
+        args = ["-p", "-" if mode == "stdin" else prompt]
+        if mode == "json":
+            args.append("--json")
+        result = cli_run(tmp_path, cli_env, *args, input=prompt.encode() if mode == "stdin" else None)
+        assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+        assert (tmp_path / "작업 이름.txt").read_text(encoding="utf-8") == "tool 한글"
+        assert len(model.requests) == 2 and prompt in str(model.requests[0]["input"])
+        assert "tool 한글" in str(model.requests[1]["input"])
+        if mode == "json":
+            events = [json.loads(line) for line in result.stdout.decode("utf-8").splitlines()]
+            assert events[-1]["type"] == "result" and events[-1]["summary"] == output
+            assert output.encode() in result.stdout
+        else:
+            assert result.stdout.decode("utf-8").strip() == output
+    finally:
+        model.close()
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("missing", "Git Bash not found"), ("invalid", "FREEHAND_BASH"), ("hook", "hooks"), ("mcp", "MCP"),
+    ("resume", "new session"), ("continue", "new session"), ("fork", "new session"),
+    ("bare", "freehand -p"), ("web", "freehand -p"),
+])
+def test_windows_cli_preflight(tmp_path, cli_env, case, expected):
+    model = FakeResponses([])
+    try:
+        settings = {"api_base": model.url, "model": "fake", "auth": "none"}
+        args = ["-p", "task", "--json"]
+        if case == "missing":
+            for key in ("FREEHAND_BASH", "PATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "LOCALAPPDATA"):
+                cli_env.pop(key, None)
+        elif case == "invalid":
+            cli_env["FREEHAND_BASH"] = "bash.exe"
+        elif case == "hook":
+            settings["hooks"] = {"pre_bash": ["exit 1"]}
+        elif case == "mcp":
+            settings["mcp_servers"] = {"example": {"command": "fake"}}
+        elif case in {"resume", "continue", "fork"}:
+            args.append("--" + case)
+        elif case in {"bare", "web"}:
+            args = ["web"] if case == "web" else []
+        cli_settings(cli_env, **settings)
+        result = cli_run(tmp_path, cli_env, *args)
+        assert result.returncode == 2 and expected in result.stderr.decode("utf-8")
+        assert not list((Path(cli_env["FREEHAND_HOME"]) / "sessions").glob("*"))
+        assert not model.requests
+        if "--json" in args:
+            events = [json.loads(line) for line in result.stdout.decode("utf-8").splitlines()]
+            assert len(events) == 1 and events[0]["type"] == "result" and events[0]["status"] == "error"
+    finally:
+        model.close()
+
+
+def test_windows_doctor(tmp_path, cli_env):
+    cli_env["HTTPS_PROXY"] = "http://synthetic:synthetic-password@localhost:1234"
+    (Path(cli_env["FREEHAND_HOME"]) / "auth.json").write_text("{}", encoding="utf-8")
+    result = cli_run(tmp_path, cli_env, "doctor")
+    assert result.returncode == 0
+    output = result.stdout.decode("utf-8")
+    assert "✓" in output and cli_env["FREEHAND_BASH"] in output
+    assert "OPENAI_API_KEY" in output and "chmod" not in output and "synthetic-password" not in output
+    cli_env["FREEHAND_BASH"] = "bad path"
+    result = cli_run(tmp_path, cli_env, "doctor")
+    assert result.returncode == 1 and "FREEHAND_BASH" in result.stdout.decode("utf-8")
+    for flag in ("--help", "--version"):
+        assert cli_run(tmp_path, cli_env, flag).returncode == 0
+
+
+def test_windows_cli_first_run_and_invalid_stdin(tmp_path, cli_env):
+    result = cli_run(tmp_path, cli_env, "-p", "task", "--json")
+    assert result.returncode == 2 and b"OPENAI_API_KEY" in result.stderr and b"freehand login" not in result.stderr
+    assert json.loads(result.stdout)["status"] == "error"
+    result = cli_run(tmp_path, cli_env, "-p", "-", "--json", input=b"\xff")
+    assert result.returncode == 2 and b"UTF-8" in result.stderr
+    assert json.loads(result.stdout)["status"] == "error"
+
+
+def test_windows_git_inspection_uses_installed_git_and_decodes_unicode(tmp_path, cli_env):
+    root = tmp_path / "저장소 🔧"
+    child = root / "subdir"
+    child.mkdir(parents=True)
+    git = Path(cli_env["FREEHAND_BASH"]).parents[1] / "cmd/git.exe"
+    subprocess.run([str(git), "init", "--quiet", str(root)], check=True, capture_output=True)
+    probe = [sys.executable, "-c", "from pathlib import Path; from freehand.session import git_root; "
+             "p = git_root(Path.cwd()); print(ascii(str(p)))"]
+    for home in (root, child):
+        if home == child:
+            # A harmless native executable with the wrong interface stands in for a workspace-local git.exe.
+            shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/where.exe", home / "git.exe")
+        result = subprocess.run(probe, cwd=home, env=cli_env, capture_output=True, check=True)
+        assert result.stdout.decode("ascii").strip() == ascii(str(root))
+    doctor = cli_run(child, cli_env, "doctor")
+    assert doctor.returncode == 0 and b"git version" in doctor.stdout
+
+
+def test_windows_copilot_diagnostic_keeps_prerequisite(tmp_path, cli_env):
+    command = ("from freehand.cli import main; from freehand.runtime import copilot; "
+               "copilot.available = lambda: False; raise SystemExit(main())")
+    cli_settings(cli_env, provider="copilot")
+    for args in (["doctor"], ["-p", "task"]):
+        result = subprocess.run([sys.executable, "-c", command, *args], cwd=tmp_path, env=cli_env, capture_output=True)
+        assert b"Install Copilot support with Python 3.11+" in result.stdout + result.stderr
+
+
+def test_windows_hook_added_during_session_blocks_command(tmp_path, cli_env):
+    def add_hook(_request):
+        cli_settings(cli_env, api_base=model.url, auth="none", hooks={"pre_bash": ["echo ran>hook-marker"]})
+        return [call("bash", 1, command="printf ran > command-marker")]
+
+    model = FakeResponses([add_hook, [say("done")]])
+    try:
+        cli_settings(cli_env, api_base=model.url, auth="none")
+        result = cli_run(tmp_path, cli_env, "-p", "task")
+        assert result.returncode == 0 and len(model.requests) == 2
+        assert "Native Windows cannot run configured hooks" in str(model.requests[1]["input"])
+        assert not (tmp_path / "hook-marker").exists()
+        assert not (tmp_path / "command-marker").exists()
+    finally:
+        model.close()
+
+
+@pytest.mark.parametrize("shell", ["cmd", "powershell", "pwsh", "bash"])
+def test_windows_starts_from_four_shells(tmp_path, cli_env, shell):
+    model = FakeResponses([[call("bash", 1, command="printf yes > ran")], [say("done")]])
+    cli_env["FREEHAND_TEST_PYTHON"] = Path(sys.executable).as_posix() if shell == "bash" else sys.executable
+
+    def invoke(command):
+        if shell == "cmd":
+            args = ["cmd.exe", "/d", "/c", f'call "%FREEHAND_TEST_PYTHON%" -m freehand {command}']
+        elif shell == "bash":
+            args = [cli_env["FREEHAND_BASH"], "-lc", f'"$FREEHAND_TEST_PYTHON" -m freehand {command}']
+        else:
+            script = f"& $env:FREEHAND_TEST_PYTHON -m freehand {command}; exit $LASTEXITCODE"
+            args = [shell + ".exe", "-NoProfile", "-NonInteractive", "-Command", script]
+        # Use cmd's own command string parsing for the text following /c.
+        cmdline = f"{subprocess.list2cmdline(args[:-1])} {args[-1]}" if shell == "cmd" else args
+        return subprocess.run(cmdline, cwd=tmp_path, env=cli_env, capture_output=True, timeout=25)
+
+    try:
+        cli_settings(cli_env, api_base=model.url, model="fake", auth="none")
+        doctor = invoke("doctor")
+        assert doctor.returncode == 0 and b"doctor (win32," in doctor.stdout, doctor.stderr
+        run = invoke("-p task")
+        assert run.returncode == 0 and run.stdout.strip() == b"done", run.stderr
+        assert (tmp_path / "ran").read_text() == "yes"
+    finally:
+        model.close()
+
+
+def test_windows_console_ctrl_c(tmp_path, cli_env):
+    child = """\
+import os, subprocess, sys, time
+grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+with open('pids.tmp', 'w') as output:
+    output.write(f'{os.getpid()} {grandchild.pid}')
+os.replace('pids.tmp', 'ready')
+time.sleep(60)
+"""
+    console = """\
+import _winapi, ctypes, subprocess, sys, time
+from ctypes import wintypes
+from pathlib import Path
+
+# Windows sends Ctrl+C to the console, including this supervisor. Only the CLI should handle it.
+callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)(lambda code: True)
+kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+assert kernel.SetConsoleCtrlHandler(callback, True)
+cli = subprocess.Popen([sys.executable, '-m', 'freehand', '-p', 'interrupt task'])
+ready = Path('ready')
+handles = []
+try:
+    deadline = time.monotonic() + 12
+    while not ready.exists() and time.monotonic() < deadline:
+        assert cli.poll() is None
+        time.sleep(0.02)
+    handles = [_winapi.OpenProcess(0x00100000, False, int(pid)) for pid in ready.read_text().split()]
+    deadline = time.monotonic() + 5
+    assert kernel.GenerateConsoleCtrlEvent(0, 0)
+    assert cli.wait(timeout=5) == 130
+    for handle in handles:
+        assert _winapi.WaitForSingleObject(handle, max(0, int((deadline - time.monotonic()) * 1000))) == 0
+    print('Ctrl+C: exit 130; process tree stopped')
+finally:
+    if cli.poll() is None:
+        cli.kill()
+        cli.wait()
+    for handle in handles:
+        _winapi.CloseHandle(handle)
+"""
+    (tmp_path / "child.py").write_text(child, encoding="utf-8")
+    (tmp_path / "console.py").write_text(console, encoding="utf-8")
+    command = f"{shlex.quote(Path(sys.executable).as_posix())} child.py; exit $?"
+    model = FakeResponses([[call("bash", 1, command=command, timeout_s=40)], [say("next succeeded")]])
+    try:
+        cli_settings(cli_env, api_base=model.url, model="fake", auth="none")
+        startup = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE)
+        run = subprocess.run([sys.executable, "console.py"], cwd=tmp_path, env=cli_env, capture_output=True,
+                             startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=25)
+        assert run.returncode == 0, (run.stdout, run.stderr)
+        assert b"Ctrl+C: exit 130; process tree stopped" in run.stdout
+        following = cli_run(tmp_path, cli_env, "-p", "next task")
+        assert following.returncode == 0 and following.stdout.strip() == b"next succeeded"
+    finally:
+        model.close()

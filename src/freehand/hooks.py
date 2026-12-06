@@ -15,6 +15,7 @@ Freehand waits for the hook command itself; processes it starts in the backgroun
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -69,6 +70,9 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
     specs = configured(event)
     if not specs:
         return None
+    if os.name == "nt":
+        # Settings can change after the Windows CLI's initial hook check.
+        return "Native Windows cannot run configured hooks." if blocking else None
     body = (json.dumps({"event": event, **payload}, ensure_ascii=False) + "\n").encode("utf-8")
     for spec in specs:
         # Files, not pipes: run() waits for EOF on captured pipes, which a background process the hook started

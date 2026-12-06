@@ -47,8 +47,10 @@ Freehand 得分最高、成本最低，平均耗时也最短。
 
 ## 安装
 
-支持平台：**macOS 和 Linux**。命令行和 Web 界面也可在 WSL2 的 Linux 环境中运行。
-**原生 Windows：coming soon（即将支持）。** 桌面构建面向 macOS（Apple Silicon 和 Intel）及 Linux（x64），
+macOS 和 Linux 支持命令行和 Web 界面，命令行和 Web 界面也可在 WSL2 的 Linux 环境中运行。
+此分支在原生 Windows 上通过 Git Bash 支持 `freehand doctor` 和新建的 `freehand -p` 会话。请参阅
+[Windows 配置说明](docs/usage.md#native-windows)。原生 Windows 桌面版 coming soon（即将支持）。
+桌面构建面向 macOS（Apple Silicon 和 Intel）及 Linux（x64），
 构建说明见 [desktop/README.md](desktop/README.md)。
 
 在 macOS 或 Linux 上安装：

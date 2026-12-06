@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import shutil
@@ -15,7 +16,7 @@ from typing import Any
 
 from freehand import __version__
 from freehand.runtime import agent as runtime
-from freehand.runtime import auth, providers
+from freehand.runtime import auth, providers, shellenv
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
 DIST = "freehand-ai"                 # the distribution name; the command and the package are called freehand
@@ -551,6 +552,33 @@ def ask_trust(cwd: Path) -> bool | None:
     return pick == 0
 
 
+def _headless_error(message: str, *, as_json: bool) -> int:
+    print(message, file=sys.stderr)
+    if as_json:
+        print(json.dumps({"type": "result", "status": "error", "summary": message}), flush=True)
+    return 2
+
+
+def _windows_auth_hint(cfg: dict[str, Any], problem: str) -> str:
+    provider = str(cfg.get("provider") or providers.RESPONSES)
+    alternative = " For a compatible endpoint, use --provider openai-chat with --api-base and --model."
+    if provider == providers.COPILOT:
+        from freehand.runtime import copilot
+
+        if problem == copilot.INSTALL:
+            return ('Install Copilot support with Python 3.11+ from this checkout using '
+                    'python -m pip install ".[copilot]".' + alternative)
+    if cfg.get("auth") == "google":
+        return problem + alternative
+    key = cfg.get("api_key_env") or providers.get(provider).api_key_env
+    return f"Set {key} in the environment for this provider." + alternative
+
+
+def _windows_utf8(stream: Any) -> None:
+    if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
+        stream.reconfigure(encoding="utf-8", errors="strict" if stream is sys.stdin else "backslashreplace")
+
+
 def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = False, *, cont: bool = False,
               resume: str | None = None) -> int:
     """Headless: one task, activity on stderr, the model's final reply on stdout. With *cont* or *resume* the
@@ -559,7 +587,14 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
 
     from freehand import session, ui, usercommands
     if task.strip() == "-":
-        task = sys.stdin.read()
+        if sys.platform == "win32":
+            _windows_utf8(sys.stdin)
+            try:
+                task = sys.stdin.read()
+            except UnicodeDecodeError:
+                return _headless_error("Pass UTF-8 text to freehand -p -.", as_json=as_json)
+        else:
+            task = sys.stdin.read()
     if not task.strip():
         print("No task: give it after -p, or use `-p -` and write it to standard input.", file=sys.stderr)
         return 2
@@ -597,10 +632,9 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
             from freehand.runtime import calltrace
             shutil.rmtree(d, ignore_errors=True)
             shutil.rmtree(calltrace.trace_dir(d), ignore_errors=True)
-            print(problem, file=sys.stderr)
-            if as_json:                              # a script reading the events still gets its result line
-                print(json.dumps({"type": "result", "status": "error", "summary": problem}), flush=True)
-            return 2
+            if sys.platform == "win32":
+                problem = "Credentials are not configured. " + _windows_auth_hint(agent.cfg, problem)
+            return _headless_error(problem, as_json=as_json)
         # a slash command that is a message (yours, a trusted project's, a skill, /init, /review) is sent as the
         # text it stands for, as the terminal sends it
         task = usercommands.expand(cwd, task.strip(), project=trusted, taken=ui.COMMANDS) or task.strip()
@@ -971,6 +1005,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     import stat
 
     from freehand import session
+    windows = sys.platform == "win32"
     ok = True
 
     def row(passed: bool | None, label: str, detail: str) -> None:
@@ -982,31 +1017,44 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     print(f"Freehand {__version__} doctor ({sys.platform}, Python {sys.version.split()[0]})")
     # 1. Git (needed for /undo snapshots and @file indexing)
-    git_bin = shutil.which("git")
+    git_bin = shellenv.find_windows_git(os.environ) if windows else shutil.which("git")
     if git_bin:
         ver = subprocess.run([git_bin, "--version"], capture_output=True, text=True, timeout=5).stdout.strip()
         row(True, "git", ver)
     else:
         row(None, "git", "not found (/undo snapshots disabled)")
     # 2. Shell
-    shell_bin = shutil.which("bash") or shutil.which("sh")
-    row(bool(shell_bin), "shell", shell_bin or "neither bash nor sh found on PATH")
+    if windows:
+        try:
+            row(True, "shell", shellenv.resolve_windows_bash(os.environ))
+        except RuntimeError as exc:
+            row(False, "shell", str(exc))
+    else:
+        shell_bin = shutil.which("bash") or shutil.which("sh")
+        row(bool(shell_bin), "shell", shell_bin or "neither bash nor sh found on PATH")
     # 3. Credentials & private file permissions
     cfg = session.new_config(Path.cwd(), interactive=True)
     prob = session.credentials_problem(cfg)
-    row(prob is None, "credentials",
-        "configured" if prob is None else "not configured — run `freehand login` or set an API key")
+    if prob is None:
+        row(True, "credentials", "configured")
+    elif windows:
+        row(None, "credentials", _windows_auth_hint(cfg, prob))
+    else:
+        row(False, "credentials", "not configured — run `freehand login` or set an API key")
     home = auth.home()
     for fname in ("auth.json", "web.json"):
         fp = home / fname
         if fp.exists():
+            if windows:
+                row(None, fname, "Windows file ACLs are outside this check")
+                continue
             mode = stat.S_IMODE(fp.stat().st_mode)
             safe = (mode & 0o077) == 0
             row(safe, fname, f"mode {oct(mode)}" + ("" if safe else f" (too open; run `chmod 600 {fp}`)"))
     # 4. Proxy & tools
-    proxies = [f"{k}={_os.environ[k]}" for k in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY")
-               if _os.environ.get(k)]
-    row(True, "proxy", ", ".join(proxies) if proxies else "none")
+    proxy_keys = [k for k in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY") if _os.environ.get(k)]
+    proxy_detail = "configured" if windows and proxy_keys else ", ".join(f"{k}={_os.environ[k]}" for k in proxy_keys)
+    row(True, "proxy", proxy_detail or "none")
     editor = _os.environ.get("VISUAL") or _os.environ.get("EDITOR") or "unset"
     clip = ("osascript" if sys.platform == "darwin" else shutil.which("wl-paste") or shutil.which("xclip") or "none")
     row(True, "tools", f"editor={editor}, clipboard={clip}, node={'yes' if shutil.which('node') else 'no'}")
@@ -1150,16 +1198,10 @@ def cmd_update(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else list(argv)
-    if sys.platform == "win32" and not any(a in ("-h", "--help", "--version") for a in raw):
-        print(
-            "Freehand does not run natively on Windows yet (it requires POSIX bash).\n"
-            "Run Freehand inside WSL2 instead:\n"
-            "  1. PowerShell: wsl --install\n"
-            "  2. Inside WSL2: "
-            "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh",
-            file=sys.stderr,
-        )
-        return 2
+    windows = sys.platform == "win32"
+    if windows:
+        _windows_utf8(sys.stdout)
+        _windows_utf8(sys.stderr)
     parser = argparse.ArgumentParser(prog="freehand", description="An agent harness that leaves the decisions to the model. "
                                      "Run without a command for an interactive session in the current directory.")
     parser.add_argument("--version", action="version", version=f"freehand {__version__}")
@@ -1288,18 +1330,36 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--effort", default="low", choices=["low", "medium", "high"], help="reasoning effort (default low)")
     p.set_defaults(func=cmd_check)
     commands = set(sub.choices)
-    rest, first = first_message(sys.argv[1:] if argv is None else list(argv), commands)
+    rest, first = first_message(raw, commands)
     args = parse(parser, rest)
     args.first = first
     if first is not None and args.task is not None:
         parser.error(f"give the task once: after -p, or as {first!r} without -p")
+    if windows:
+        if args.command != "doctor" and (args.command or args.task is None):
+            return _headless_error("Native Windows supports `freehand doctor` and `freehand -p TASK`.\n"
+                                   "For interactive sessions and other commands, use Freehand in WSL2. "
+                                   "Install WSL2 with `wsl --install`.", as_json=False)
+        if args.task is not None and (args.cont or args.resume is not None or args.fork):
+            return _headless_error("Native Windows requires a new session with `freehand -p TASK`.", as_json=args.json)
     from freehand import session
     try:
-        if args.command != "web":  # The browser's recovery panel must open even with a broken config.
-            session.read_settings()
+        # The browser's recovery panel must open even with a broken config.
+        settings = session.read_settings() if args.command != "web" else {}
     except session.SettingsError as exc:             # going on would mean the defaults, and writing over the file
-        print(exc, file=sys.stderr)
-        return 2
+        return _headless_error(str(exc), as_json=windows and args.task is not None and args.json)
+    if windows and args.command is None:
+        from freehand import hooks, mcp
+
+        try:
+            shellenv.resolve_windows_bash(os.environ)
+        except RuntimeError as exc:
+            return _headless_error(str(exc), as_json=args.json)
+        if any(hooks.configured(event) for event in hooks.EVENTS):
+            return _headless_error("Native Windows cannot run a session with configured hooks.", as_json=args.json)
+        if mcp.servers(settings):
+            return _headless_error("Native Windows cannot run a session with configured MCP servers.",
+                                   as_json=args.json)
     if args.command:
         return int(args.func(args))
     cwd = Path.cwd()
