@@ -1351,7 +1351,8 @@ def main(argv: list[str] | None = None) -> int:
     from freehand import session
     try:
         # The browser's recovery panel must open even with a broken config.
-        settings = session.read_settings() if args.command != "web" else {}
+        if args.command != "web":
+            session.read_settings()
     except session.SettingsError as exc:             # going on would mean the defaults, and writing over the file
         return _headless_error(str(exc), as_json=windows and args.task is not None and args.json)
     if windows and args.command in {None, "web"}:
