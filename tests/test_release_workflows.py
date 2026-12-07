@@ -199,8 +199,8 @@ def test_linux_desktop_release_builds_and_collects_rpm_alongside_existing_format
 
     source = (WORKFLOWS / "desktop-release.yml").read_text()
     packaging = job(source, "package")
-    # The native Ubuntu runner is x64; the bundled CLI and Electron must have the same architecture.
-    assert "os: [macos-15, macos-15-intel, ubuntu-24.04]" in packaging
+    # The native Ubuntu and Windows runners are x64; the bundled CLI and Electron must have the same architecture.
+    assert "os: [macos-15, macos-15-intel, ubuntu-24.04, windows-latest]" in packaging
     linux_deps = re.search(
         r"(?ms)^      - name: Install Linux packaging tools\n(.*?)(?=^      - )", packaging,
     )
@@ -208,7 +208,7 @@ def test_linux_desktop_release_builds_and_collects_rpm_alongside_existing_format
     assert "if: runner.os == 'Linux'" in linux_deps.group(1)
     assert "sudo apt-get install -y --no-install-recommends rpm xz-utils" in linux_deps.group(1)
     assert packaging.index("Install Linux packaging tools") < packaging.index("npm run bundle:cli")
-    for suffix in ("AppImage", "deb", "rpm"):
+    for suffix in ("AppImage", "deb", "rpm", "exe"):
         assert f"            desktop/dist/*.{suffix}\n" in packaging
     # Builders retain every configured format; only the joined job can publish.
     assert "--publish always" not in source
