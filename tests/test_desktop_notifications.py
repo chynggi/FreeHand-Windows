@@ -25,3 +25,14 @@ def test_notice_chime_is_a_short_falling_pair_of_struck_notes():
     result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == "ok\n"
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+def test_desktop_windows_tray_icon(platform):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is not installed")
+    script = Path(__file__).with_name("desktop_tray.js")
+    result = subprocess.run([node, str(script), platform], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == "ok\n"

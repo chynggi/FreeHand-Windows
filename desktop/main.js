@@ -5,7 +5,9 @@
 // server outlives the app: quitting it, or closing its window, leaves running turns running, and opening it again
 // shows them. The server ends by itself once idle. Sessions, settings and credentials are the terminal's, in
 // ~/.freehand.
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, nativeImage, nativeTheme, screen } = require("electron");
+const {
+  app, BrowserWindow, Menu, Tray, dialog, ipcMain, shell, nativeImage, nativeTheme, screen,
+} = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -20,6 +22,7 @@ const recovery = require("./recovery");
 const { createNotices } = require("./notice");
 const INSTALL = "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh";
 let win = null;
+let tray = null;
 let unseenTurns = 0;
 let serviceBin = null, restarting = null, serviceStale = false;
 let address = null;                                   // the page's address, token included
@@ -228,6 +231,7 @@ function createWindow(url) {
       path.join(__dirname, "..", "src", "freehand", "web"), () => allowedOrigin);
   }
   win.on("close", () => { if (!SMOKE && !win.isFullScreen()) remember({ bounds: win.getNormalBounds() }); });
+  win.on("close", (event) => { if (tray && !app.isQuitting) { event.preventDefault(); win.hide(); } });
   win.on("focus", () => {
     notices.clear();
     unseenTurns = 0;
@@ -289,6 +293,27 @@ function createWindow(url) {
   win.on("closed", () => { win = null; });
 }
 
+function showWindow() {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+// Windows shows no Dock: the icon in the notification area says the app is still running once its window is
+// closed, and its menu is where it quits.
+function createTray() {
+  if (process.platform !== "win32" || SMOKE || tray || !win) return;
+  tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }));
+  tray.setToolTip("Freehand");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Open Freehand", click: showWindow },
+    { type: "separator" },
+    { label: "Quit Freehand", click: () => app.quit() },
+  ]));
+  tray.on("click", showWindow);
+}
+
 ipcMain.handle("pick-folder", (event) => { assertTrusted(event); return pickFolder(); });
 ipcMain.handle("last-folder", (event) => { assertTrusted(event); return selectedFolder(); });
 ipcMain.on("folder", (event, folder) => { if (trusted(event)) rememberFolder(folder); });
@@ -328,13 +353,14 @@ if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freeha
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.on("second-instance", showWindow);                  // the window may be hidden in the notification area
   app.on("before-quit", () => { app.isQuitting = true; });   // the server and its running turns carry on
   app.on("window-all-closed", () => app.quit());
   app.whenReady().then(async () => {
     if (app.dock && !app.isPackaged) app.dock.setIcon(DOCK_ICON);   // run from source, the Dock would show Electron's
     buildMenu();
     await launchWithRecovery();
+    createTray();
   });
 }
 
