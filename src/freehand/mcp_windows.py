@@ -178,7 +178,8 @@ class PersistentClient:
                     proc = subprocess.Popen([*prefix, "mcp", "_daemon", self.name],
                                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                             stderr=subprocess.DEVNULL,
-                                            creationflags=subprocess.DETACHED_PROCESS |
+                                            # hidden console: the servers it runs open no windows
+                                            creationflags=subprocess.CREATE_NO_WINDOW |
                                             subprocess.CREATE_NEW_PROCESS_GROUP)
                 if proc is not None and proc.poll() is not None:
                     raise McpError(f"the persistent server stopped during startup (exit status {proc.returncode})")

@@ -104,3 +104,18 @@ def test_a_refused_shutdown_never_starts_a_second_server(tmp_path, monkeypatch, 
         with pytest.raises(urllib.error.HTTPError) as error:
             daemon.ensure(tmp_path)
         assert error.value.code == status
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows console flags")
+def test_the_windows_background_server_gets_a_hidden_console(tmp_path, monkeypatch):
+    # Without a console of its own, every console program the server runs (git on each Git panel refresh) would
+    # open a window of its own that flashes and takes the focus.
+    import subprocess
+    calls, states = [], iter([None])
+    monkeypatch.setattr(daemon, "read_state", lambda: next(states, {"build": daemon.build_id(), "url": "u"}))
+    monkeypatch.setattr(daemon, "ping", lambda s: {})
+    monkeypatch.setattr(daemon.subprocess, "Popen", lambda *a, **k: calls.append(k))
+    assert daemon.ensure(tmp_path)["reused"] is False
+    flags = calls[0]["creationflags"]
+    assert flags & subprocess.CREATE_NO_WINDOW and flags & subprocess.CREATE_NEW_PROCESS_GROUP
+    assert not flags & subprocess.DETACHED_PROCESS
