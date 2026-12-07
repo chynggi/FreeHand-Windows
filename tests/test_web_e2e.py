@@ -88,7 +88,11 @@ class CDPPage:
         port = 0
         while time.time() < deadline:
             if port_file.is_file():
-                lines = port_file.read_text(encoding="utf-8", errors="replace").splitlines()
+                try:
+                    lines = port_file.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    # Chrome may still hold a transient write lock on Windows.
+                    lines = []
                 if lines and lines[0].strip().isdigit():
                     port = int(lines[0].strip())
                     break
