@@ -128,11 +128,17 @@ class Snapshots:
                     self._held -= 1
                 return
             self.git_dir.mkdir(parents=True, exist_ok=True)
-            with filelock.hold(self.git_dir / "freehand.lock"):
-                self._held = 1
-                self._flocked = True
+            with contextlib.ExitStack() as stack:
                 try:
-                    self._clear_stale_index_lock()
+                    stack.enter_context(filelock.hold(self.git_dir / "freehand.lock"))
+                    flocked = True
+                except OSError:   # no file lock (some network drives): the thread lock still holds
+                    flocked = False
+                self._held = 1
+                self._flocked = flocked
+                try:
+                    if flocked:     # another process may own index.lock when we cannot exclude it
+                        self._clear_stale_index_lock()
                     yield
                 finally:
                     self._held = 0
