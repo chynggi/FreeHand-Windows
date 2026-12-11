@@ -255,6 +255,9 @@ def service_text(cfg: dict[str, Any], kind: str = "") -> str:
     return "OpenAI API"
 
 
+NAME_A_KEY = "--api-key-env names one"     # ends what plan_text says of another address that is sent no key
+
+
 def plan_text(agent: Agent) -> str:
     """How this session signs its requests: which credential, and the service when it is not the provider's own
     (a gateway). Its words match /status's list of credentials, so the two never seem to disagree."""
@@ -263,9 +266,12 @@ def plan_text(agent: Agent) -> str:
     base = str(agent.cfg.get("api_base") or "").rstrip("/")
     own = str(getattr(providers.get(provider), "api_base", "") or "").rstrip("/")
     via = f" via {urlparse_host(base)}" if base and own and base != own else ""
+    # The provider's own key is not sent to another address, so "set OPENAI_API_KEY" would not help there.
+    unnamed = f"no API key{via}: {NAME_A_KEY}" if via and not env else ""
     if provider == "anthropic":
         key = key_text(env)
-        return f"Anthropic API{via} · {key}" if key else "Anthropic API · no key: freehand login anthropic"
+        return (f"Anthropic API{via} · {key}" if key else f"Anthropic API · {unnamed}" if unnamed
+                else "Anthropic API · no key: freehand login anthropic")
     if provider == providers.COPILOT:
         return "Using GitHub Copilot subscription (official SDK)"
     if provider == "openai-chat":
@@ -277,7 +283,7 @@ def plan_text(agent: Agent) -> str:
         return f"Using {key_text(env)}{via}"
     if kind == "api_key":
         return f"Using an API key{via}"
-    return "Not signed in: /login, or set OPENAI_API_KEY"
+    return unnamed[0].upper() + unnamed[1:] if unnamed else "Not signed in: /login, or set OPENAI_API_KEY"
 
 
 def user_item_text(item: Any) -> str:
@@ -1868,8 +1874,9 @@ class Interactive:
         else:
             try:
                 self.agent.add_user_context(shared)
-            except SessionBusy as exc:
-                self.renderer.notice(str(exc), "warn")
+            except SessionBusy:
+                self.renderer.notice("The model is working on this session in another Freehand window or terminal; "
+                                     "this output was not shared.", "warn")
                 return
         later = "at its next step" if self.busy else "with your next message"
         self.renderer.info(Text(f"The model will see this output {later} (!! runs without sharing).", style="dim"))
@@ -2003,10 +2010,10 @@ class Interactive:
                                          command_shell=self.agent.command_shell) + text
             self.fresh = False
         t0 = time.time()
-        try:
-            status, summary = self.agent.submit(text, [p for p in parts if p], clear_cancel=False)
-        except (Cancelled, KeyboardInterrupt):
-            self.agent.tools_gate = None
+
+        def stopped() -> None:
+            # Run by submit() while it still holds the session lock: saved after that, this could replace the turn
+            # another window had started meanwhile.
             # what the person read of a stopped reply is what the model goes on from, as in the browser
             cut = self._said.strip() if len(self.agent.items) == self._said_at else ""
             kept = said_item(self.agent.provider.name, cut) if cut else None
@@ -2017,6 +2024,11 @@ class Interactive:
                 self.agent.items.append(kept)
                 self.agent.save_transcript()
                 self.agent.save_meta()
+
+        try:
+            status, summary = self.agent.submit(text, [p for p in parts if p], clear_cancel=False, on_cancel=stopped)
+        except (Cancelled, KeyboardInterrupt):
+            self.agent.tools_gate = None
             self._said = ""
             self.wait_stage(cut=True)
             self.renderer.interrupted()
@@ -3318,6 +3330,17 @@ def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, m
     if json_out is not None:
         renderer.emit({"type": "session", "schema": JSON_SCHEMA, "id": session_dir.name, "path": str(session_dir),
                        "version": __version__, "resumed": message is not None})
+    tidied: list[bool] = []
+
+    def stopped() -> None:
+        # For a message, submit() runs this while it holds the session lock, so the save cannot land in a turn
+        # another process started on this session after the lock was let go.
+        tidied.append(True)
+        renderer.settle(finished=False)
+        renderer.close_line()
+        agent.interrupted()
+        agent.finish("interrupted", "interrupted by the user")
+
     try:
         if message is None:
             rc = agent.run()
@@ -3335,7 +3358,8 @@ def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, m
             # a slash command that is a message is sent as the text it stands for, as the terminal sends it
             trusted = agent.cfg.get("project_instructions", True) is not False
             message = usercommands.expand(workdir, message, project=trusted, taken=COMMANDS) or message
-            status, summary = agent.submit(message)       # leaves the session idle, for the next message
+            # leaves the session idle, for the next message
+            status, summary = agent.submit(message, on_cancel=stopped)
             rc = 1 if status in ("error", "stopped_usage_limit") else 0
     except SessionBusy as exc:
         console.print(Text(str(exc)))
@@ -3343,14 +3367,14 @@ def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, m
             renderer.emit({"type": "result", "status": "error", "summary": str(exc), "session": str(session_dir)})
         return 2, ""
     except KeyboardInterrupt:
-        renderer.settle(finished=False)
-        renderer.close_line()
-        try:
-            with agent._session_lock():
-                agent.interrupted()
-                agent.finish("interrupted", "interrupted by the user")
-        except (SessionBusy, FileNotFoundError):
-            pass  # Another process may already own or have removed this session.
+        if not tidied:
+            try:
+                with agent._session_lock():
+                    stopped()
+            except (SessionBusy, FileNotFoundError):
+                # Another process may already own or have removed this session.
+                renderer.settle(finished=False)
+                renderer.close_line()
         return 130, ""
     renderer.settle()
     renderer.close_line()
